@@ -847,6 +847,58 @@ async function handleOTUpload(fileOrFiles) {
                 const worksheet = workbook.Sheets[sheetName];
                 const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
 
+                // Detectar dinámicamente la fila de encabezados y los índices de columna
+                // (Evita desfase cuando la columna A viene vacía y SheetJS inicia en columna B)
+                const normHeader = (val) => {
+                    if (val === undefined || val === null) return '';
+                    return val.toString()
+                        .normalize('NFD')
+                        .replace(/[\u0300-\u036f]/g, '')
+                        .toUpperCase()
+                        .replace(/\s+/g, ' ')
+                        .trim();
+                };
+
+                let headerRowIndex = -1;
+                let ordenColIdx = -1;
+                let actColIdx = -1;
+                let provColIdx = -1;
+                let fechaColIdx = -1;
+
+                for (let rIdx = 0; rIdx < Math.min(20, rows.length); rIdx++) {
+                    const candidate = rows[rIdx];
+                    if (!Array.isArray(candidate) || candidate.length === 0) continue;
+                    const normCells = Array.from(candidate, normHeader);
+
+                    const idxOrden = normCells.findIndex(h => h === 'NO. OT/MR' || h === 'NO OT/MR' || h.includes('OT/MR') || h === 'ORDEN DE TRABAJO' || h === 'ORDEN');
+                    const idxProv = normCells.findIndex(h => h === 'EJECUTO ACTIVIDAD' || h.includes('EJECUTO ACTIVIDAD'));
+                    let idxAct = normCells.findIndex(h => h === 'ACTIVIDAD');
+                    if (idxAct === -1) {
+                        idxAct = normCells.findIndex(h => h.includes('ACTIVIDAD') && !h.includes('EJECUTO') && !h.includes('DURACION'));
+                    }
+                    let idxFecha = normCells.findIndex(h => h === 'FECHA Y HORA DE FIN DE EJECUCION' || h.includes('FIN DE EJECUCION'));
+                    if (idxFecha === -1) {
+                        idxFecha = normCells.findIndex(h => h === 'FECHA DE FIN' || h.includes('FINALIZACION DE OT'));
+                    }
+
+                    if (idxProv !== -1 || (idxOrden !== -1 && idxAct !== -1)) {
+                        headerRowIndex = rIdx;
+                        ordenColIdx = idxOrden !== -1 ? idxOrden : 2;
+                        actColIdx = idxAct !== -1 ? idxAct : 9;
+                        provColIdx = idxProv !== -1 ? idxProv : 31;
+                        fechaColIdx = idxFecha !== -1 ? idxFecha : (provColIdx + 1);
+                        break;
+                    }
+                }
+
+                const startRowIdx = headerRowIndex !== -1 ? headerRowIndex + 1 : 1;
+                if (headerRowIndex === -1) {
+                    ordenColIdx = 2;
+                    actColIdx = 9;
+                    provColIdx = 31;
+                    fechaColIdx = 32;
+                }
+
                 const fileNameUpper = file.name.toUpperCase();
                 let fileMonth = 'NO DEFINIDO';
                 for (let mIdx = 0; mIdx < months.length; mIdx++) {
@@ -860,26 +912,30 @@ async function handleOTUpload(fileOrFiles) {
                 const maxDate = new Date(8640000000000000);
                 const baseId = Date.now() + Math.floor(Math.random() * 100000);
 
-                for (let i = 1; i < rows.length; i++) {
+                for (let i = startRowIdx; i < rows.length; i++) {
                     const row = rows[i];
                     if (!row) continue;
-                    const providerRaw = row[31] ? normalizeProviderName(row[31].toString()) : '';
+                    const rawProvCell = row[provColIdx];
+                    const normProvHeader = normHeader(rawProvCell);
+                    if (!normProvHeader || normProvHeader === 'EJECUTO ACTIVIDAD') continue;
+                    const providerRaw = rawProvCell ? normalizeProviderName(rawProvCell.toString()) : '';
 
                     if (providerRaw) {
-                        const ordenStr = row[2] ? row[2].toString().trim() : 'N/A';
-                        if (ordenStr.toUpperCase() === 'NO. OT/MR' || ordenStr.toUpperCase() === 'ORDEN' || ordenStr.toUpperCase() === 'ORDEN DE TRABAJO') {
+                        const ordenStr = row[ordenColIdx] ? row[ordenColIdx].toString().trim() : 'N/A';
+                        const ordenUpper = ordenStr.toUpperCase();
+                        if (ordenUpper === 'NO. OT/MR' || ordenUpper === 'NO OT/MR' || ordenUpper === 'ORDEN' || ordenUpper === 'ORDEN DE TRABAJO') {
                             continue;
                         }
-                        let fechaRaw = row[32];
+                        let fechaRaw = row[fechaColIdx];
                         let fechaStr = 'N/A';
                         let fechaObj = maxDate;
-                        if (fechaRaw instanceof Date) {
+                        if (fechaRaw instanceof Date && !isNaN(fechaRaw.getTime())) {
                             fechaObj = fechaRaw;
                             const d = fechaObj.getDate();
                             const m = fechaObj.getMonth() + 1;
                             const y = fechaObj.getFullYear();
                             fechaStr = `${d.toString().padStart(2, '0')}/${m.toString().padStart(2, '0')}/${y}`;
-                        } else if (typeof fechaRaw === 'number') {
+                        } else if (typeof fechaRaw === 'number' && !isNaN(fechaRaw)) {
                             fechaObj = new Date(Math.round((fechaRaw - 25569) * 86400 * 1000));
                             const d = fechaObj.getUTCDate();
                             const m = fechaObj.getUTCMonth() + 1;
@@ -887,9 +943,25 @@ async function handleOTUpload(fileOrFiles) {
                             fechaStr = `${d.toString().padStart(2, '0')}/${m.toString().padStart(2, '0')}/${y}`;
                         } else if (fechaRaw) {
                             fechaStr = fechaRaw.toString().trim();
-                            const parts = fechaStr.split('/');
-                            if (parts.length === 3) {
-                                fechaObj = new Date(parts[2], parts[1] - 1, parts[0]);
+                            const dmMatch = fechaStr.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:\s+(\d{1,2}):(\d{2}))?/);
+                            const isoMatch = fechaStr.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+                            if (dmMatch) {
+                                fechaObj = new Date(
+                                    parseInt(dmMatch[3], 10),
+                                    parseInt(dmMatch[2], 10) - 1,
+                                    parseInt(dmMatch[1], 10),
+                                    parseInt(dmMatch[4] || '0', 10),
+                                    parseInt(dmMatch[5] || '0', 10)
+                                );
+                            } else if (isoMatch) {
+                                fechaObj = new Date(
+                                    parseInt(isoMatch[1], 10),
+                                    parseInt(isoMatch[2], 10) - 1,
+                                    parseInt(isoMatch[3], 10)
+                                );
+                            }
+                            if (isNaN(fechaObj.getTime())) {
+                                fechaObj = maxDate;
                             }
                         }
 
@@ -898,7 +970,7 @@ async function handleOTUpload(fileOrFiles) {
                             orden: ordenStr,
                             fecha: fechaStr,
                             fechaObj: fechaObj,
-                            actividad: row[9] ? row[9].toString().trim() : 'Sin Especificar',
+                            actividad: row[actColIdx] ? row[actColIdx].toString().trim() : 'Sin Especificar',
                             proveedor: providerRaw,
                             semana: null,
                             mes: fileMonth,
@@ -1064,8 +1136,9 @@ function updateInitialProviderSelect() {
         select.appendChild(opt);
     });
 
-    if (currentVal && (tablaOferta[currentVal] || providerMap.has(currentVal.toUpperCase()))) {
-        select.value = currentVal;
+    const targetSelectVal = currentVal || (selectedProvider && selectedProvider !== 'ALL' ? normalizeProviderName(selectedProvider) : '');
+    if (targetSelectVal && (tablaOferta[targetSelectVal] || providerMap.has(targetSelectVal.toUpperCase()))) {
+        select.value = targetSelectVal;
     }
 }
 
@@ -1226,7 +1299,7 @@ function renderTable() {
         if (searchTerm !== '') {
             return d.orden.toLowerCase().includes(searchTerm);
         }
-        return selectedProvider === 'ALL' || d.proveedor === selectedProvider;
+        return selectedProvider === 'ALL' || areProviderNamesEqual(d.proveedor, selectedProvider);
     });
 
     if (filteredData.length === 0) {
@@ -1509,7 +1582,7 @@ function calculateAndRenderSummary() {
     // Lo asignado a una semana de pago se mantiene siempre visible en el consolidado general.
     const consolidatedData = currentOTData.filter(d => {
         if (!d.semana) return false;
-        return selectedProvider === 'ALL' || d.proveedor === selectedProvider;
+        return selectedProvider === 'ALL' || areProviderNamesEqual(d.proveedor, selectedProvider);
     });
 
     let consolidatedByWeek = {
@@ -2167,7 +2240,7 @@ function handlePDFGeneration(e) {
     doc.text(`Factura / Referencia: ${invoiceNum}`, 40, 115);
     doc.setFont("helvetica", "normal");
     
-    const filteredData = currentOTData.filter(d => d.proveedor === selectedProvider);
+    const filteredData = currentOTData.filter(d => areProviderNamesEqual(d.proveedor, selectedProvider));
     const validatedActivities = filteredData.filter(d => d.semana === targetWeek);
     
     if(validatedActivities.length === 0) {
@@ -4337,6 +4410,9 @@ async function loadProveedoresRegistrados() {
 
     localStorage.setItem('calcPago_proveedoresRegistrados', JSON.stringify(proveedoresRegistrados));
     syncAllProvidersToTablaOferta();
+    renderTable();
+    calculateAndRenderSummary();
+    updateProviderPricesTable();
     renderDirectory();
 }
 
