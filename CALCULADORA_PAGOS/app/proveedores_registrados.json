@@ -90,11 +90,13 @@
     }
   },
   {
-    "nombre_comercial": "ENERGY",
+    "nombre_comercial": "ENERGY SYSTEM",
     "nombre_representante": "Roberto Blandón Sánchez",
     "cedula": "001-200482-0001K",
     "ruc": "J0310000847291",
     "regimen": "Régimen General",
+    "estado": "ACTIVO",
+    "progreso": 100,
     "banco": "Banco de la Producción (BANPRO)",
     "cuenta_bancaria": "10023819402",
     "titular_cuenta": "Energy Soluciones S.A.",

@@ -556,10 +556,11 @@ function updateManageProviderSelect() {
     
     const names = new Set();
     Object.keys(tablaOferta).forEach(p => {
-        if (p && p !== 'ENERGY' && p !== 'ENERGY SYSTEMS') names.add(p);
+        const norm = normalizeProviderName(p);
+        if (norm) names.add(norm);
     });
     (proveedoresRegistrados || []).forEach(p => {
-        const nom = (p.nombre_comercial || p.nombre || '').trim();
+        const nom = normalizeProviderName(p.nombre_comercial || p.nombre || '');
         if (nom) names.add(nom);
     });
 
@@ -569,7 +570,8 @@ function updateManageProviderSelect() {
         opt.textContent = p;
         select.appendChild(opt);
     });
-    if (currentVal && names.has(currentVal)) select.value = currentVal;
+    const normCurrent = currentVal ? normalizeProviderName(currentVal) : '';
+    if (normCurrent && names.has(normCurrent)) select.value = normCurrent;
 }
 
 // Functions
@@ -891,14 +893,6 @@ async function handleOTUpload(fileOrFiles) {
                     }
                 }
 
-                const startRowIdx = headerRowIndex !== -1 ? headerRowIndex + 1 : 1;
-                if (headerRowIndex === -1) {
-                    ordenColIdx = 2;
-                    actColIdx = 9;
-                    provColIdx = 31;
-                    fechaColIdx = 32;
-                }
-
                 const fileNameUpper = file.name.toUpperCase();
                 let fileMonth = 'NO DEFINIDO';
                 for (let mIdx = 0; mIdx < months.length; mIdx++) {
@@ -907,6 +901,18 @@ async function handleOTUpload(fileOrFiles) {
                         break;
                     }
                 }
+
+                if (headerRowIndex === -1 || provColIdx === -1) {
+                    results.push({
+                        fileName: file.name,
+                        month: fileMonth,
+                        success: false,
+                        error: "Formato incompatible: no se encontró la columna 'EJECUTÓ ACTIVIDAD' de Maestros. Verifica que estés cargando 'ESTADO DE OT MAESTROS ...xlsx' y no un reporte de Centro de Servicio / Taller."
+                    });
+                    continue;
+                }
+
+                const startRowIdx = headerRowIndex + 1;
 
                 const extracted = [];
                 const maxDate = new Date(8640000000000000);
@@ -1105,22 +1111,30 @@ function updateInitialProviderSelect() {
     // Unir nombres de tablaOferta y proveedoresRegistrados
     const providerMap = new Map();
     
-    // 1. Agregar desde proveedoresRegistrados
+    // 1. Agregar desde proveedoresRegistrados (normalizando alias como ENERGY -> ENERGY SYSTEM)
     (proveedoresRegistrados || []).forEach(p => {
-        const nom = (p.nombre_comercial || p.nombre || '').trim();
+        const rawNom = (p.nombre_comercial || p.nombre || '').trim();
+        const nom = normalizeProviderName(rawNom);
         if (nom) {
-            const acts = (p.tarifas && p.tarifas.length) || (tablaOferta[nom] ? Object.keys(tablaOferta[nom]).length : 0);
-            providerMap.set(nom.toUpperCase(), { name: nom, actCount: acts });
+            const key = nom.toUpperCase();
+            const acts = (p.tarifas && p.tarifas.length) || (tablaOferta[nom] ? Object.keys(tablaOferta[nom]).length : (tablaOferta[rawNom] ? Object.keys(tablaOferta[rawNom]).length : 0));
+            if (!providerMap.has(key)) {
+                providerMap.set(key, { name: nom, actCount: acts });
+            } else {
+                const entry = providerMap.get(key);
+                entry.actCount = Math.max(entry.actCount, acts);
+            }
         }
     });
 
     // 2. Agregar desde tablaOferta
     Object.keys(tablaOferta).forEach(p => {
-        if (!p || p === 'ENERGY' || p === 'ENERGY SYSTEMS') return;
-        const key = p.trim().toUpperCase();
+        const nom = normalizeProviderName(p);
+        if (!nom) return;
+        const key = nom.toUpperCase();
         const acts = Object.keys(tablaOferta[p]).length;
         if (!providerMap.has(key)) {
-            providerMap.set(key, { name: p, actCount: acts });
+            providerMap.set(key, { name: nom, actCount: acts });
         } else {
             const entry = providerMap.get(key);
             entry.actCount = Math.max(entry.actCount, acts);
@@ -1136,7 +1150,8 @@ function updateInitialProviderSelect() {
         select.appendChild(opt);
     });
 
-    const targetSelectVal = currentVal || (selectedProvider && selectedProvider !== 'ALL' ? normalizeProviderName(selectedProvider) : '');
+    const normCurrentVal = currentVal ? normalizeProviderName(currentVal) : '';
+    const targetSelectVal = normCurrentVal || (selectedProvider && selectedProvider !== 'ALL' ? normalizeProviderName(selectedProvider) : '');
     if (targetSelectVal && (tablaOferta[targetSelectVal] || providerMap.has(targetSelectVal.toUpperCase()))) {
         select.value = targetSelectVal;
     }
@@ -1144,7 +1159,7 @@ function updateInitialProviderSelect() {
 
 // Update initial provider select change listener to update table
 document.getElementById('initial-provider-select')?.addEventListener('change', (e) => {
-    selectedProvider = e.target.value;
+    selectedProvider = e.target.value ? normalizeProviderName(e.target.value) : '';
     clearPriceSearchCache();
     renderTable();
     calculateAndRenderSummary();
@@ -1256,7 +1271,8 @@ function updateProviderPricesTable() {
         }
     }
 
-    const activities = tablaOferta[selectedProvider] || {};
+    const normSelProv = normalizeProviderName(selectedProvider);
+    const activities = tablaOferta[selectedProvider] || tablaOferta[normSelProv] || {};
     const keys = Object.keys(activities);
     
     if (keys.length === 0) {
@@ -4221,7 +4237,30 @@ async function loadProveedoresRegistrados() {
         }
     }
 
-    // 2.5 Respetar y asegurar proveedor ENERGY / ENERGY SYSTEM sin destruir ediciones del usuario
+    // 2.5 Respetar y asegurar proveedor ENERGY / ENERGY SYSTEM sin duplicados ni destruir ediciones
+    const canonicalProviders = [];
+    proveedoresRegistrados.forEach(p => {
+        if (!p || typeof p !== 'object') return;
+        const rawNom = (p.nombre_comercial || p.nombre || '').trim();
+        if (!rawNom) return;
+        const normNom = normalizeProviderName(rawNom);
+        if (p.nombre_comercial) p.nombre_comercial = normNom;
+        if (normNom === 'ENERGY SYSTEM' && !p.estado) {
+            p.estado = 'ACTIVO';
+            if (p.progreso === undefined) p.progreso = 100;
+        }
+        const existingIdx = canonicalProviders.findIndex(cp => areProviderNamesEqual(cp.nombre_comercial || cp.nombre || '', normNom));
+        if (existingIdx === -1) {
+            canonicalProviders.push(p);
+        } else {
+            const existing = canonicalProviders[existingIdx];
+            if ((p.estado === 'ACTIVO' && existing.estado !== 'ACTIVO') || ((p.tarifas?.length || 0) > (existing.tarifas?.length || 0))) {
+                canonicalProviders[existingIdx] = p;
+            }
+        }
+    });
+    proveedoresRegistrados = canonicalProviders;
+
     const hasEnergy = proveedoresRegistrados.some(p => areProviderNamesEqual(p.nombre_comercial || p.nombre || '', 'ENERGY'));
     if (!hasEnergy && !isProviderDeleted('ENERGY SYSTEM')) {
         const seedEnergy = {
