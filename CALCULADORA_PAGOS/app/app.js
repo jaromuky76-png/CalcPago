@@ -7,6 +7,9 @@ let selectedProvider = 'ALL';
 let providerDeductions = {}; // { "GLOBAL AIR": { 1: [{name, amount}], 2: [], ... } }
 let providerFacturas = {}; // { provider: { month: { 1: "FAC", 2: "" } } }
 let providerExtras = {}; // { provider: { month: { 1: [{orden, actividad, valor}], ... } } }
+let consolidadoScope = 'ALL'; // 'ALL' = ver todos los proveedores consolidados, 'CURRENT' = solo proveedor seleccionado
+let consolidadoGroupBy = 'PROVIDER'; // 'PROVIDER' = agrupado por proveedor, 'WEEK' = agrupado por semana
+let consolidadoFilterProvider = 'ALL'; // Filtro por chip de proveedor en el consolidado
 
 // DOM Elements
 const btnConfig = document.getElementById('btn-config');
@@ -26,8 +29,20 @@ function formatMoneyNIO(amount, prefix = 'C$') {
     return `${prefix}${num.toLocaleString('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-// Caché de búsqueda de tarifas para optimizar el rendimiento al procesar miles de OTs
+// Caché de búsqueda de tarifas por objeto de oferta (evita colisiones entre proveedores)
 const priceSearchCache = new Map();
+const providerPricesObjIds = new WeakMap();
+let nextProviderPricesObjId = 1;
+
+function getProviderPricesCachePrefix(providerPrices) {
+    if (!providerPrices || typeof providerPrices !== 'object') return 'NONE';
+    let id = providerPricesObjIds.get(providerPrices);
+    if (!id) {
+        id = nextProviderPricesObjId++;
+        providerPricesObjIds.set(providerPrices, id);
+    }
+    return String(id);
+}
 
 function clearPriceSearchCache() {
     priceSearchCache.clear();
@@ -159,20 +174,8 @@ function consolidateEnergyProvider() {
         });
     }
 
-    // Unificar deducciones, facturas y extras si venían con nombre legacy
-    [providerDeductions, providerFacturas, providerExtras].forEach(obj => {
-        if (obj && typeof obj === 'object') {
-            if (!obj['ENERGY SYSTEM']) obj['ENERGY SYSTEM'] = {};
-            if (obj['ENERGY']) {
-                Object.assign(obj['ENERGY SYSTEM'], obj['ENERGY']);
-                delete obj['ENERGY'];
-            }
-            if (obj['ENERGY SYSTEMS']) {
-                Object.assign(obj['ENERGY SYSTEM'], obj['ENERGY SYSTEMS']);
-                delete obj['ENERGY SYSTEMS'];
-            }
-        }
-    });
+    // Unificar deducciones, facturas y extras si venían con nombre legacy (ENERGY, GLOBAL, etc.)
+    normalizeProviderMaps();
 
     if (selectedProvider === 'ENERGY' || selectedProvider === 'ENERGY SYSTEMS') {
         selectedProvider = 'ENERGY SYSTEM';
@@ -205,6 +208,38 @@ function consolidateEnergyProvider() {
             localStorage.setItem('calcPago_workspaceState', JSON.stringify(ws));
         }
     } catch (e) {}
+}
+
+function normalizeProviderKeyInMap(mapObj, isArraySlots = false) {
+    if (!mapObj || typeof mapObj !== 'object') return;
+    Object.keys(mapObj).forEach(rawKey => {
+        const normKey = normalizeProviderName(rawKey);
+        if (!normKey || normKey === rawKey) return;
+        const src = mapObj[rawKey];
+        if (!mapObj[normKey]) {
+            mapObj[normKey] = src;
+        } else if (src && typeof src === 'object') {
+            for (let w = 1; w <= 4; w++) {
+                if (isArraySlots) {
+                    if (Array.isArray(src[w]) && src[w].length > 0) {
+                        if (!Array.isArray(mapObj[normKey][w])) mapObj[normKey][w] = [];
+                        mapObj[normKey][w] = mapObj[normKey][w].concat(src[w]);
+                    }
+                } else {
+                    if (typeof src[w] === 'string' && src[w] && !mapObj[normKey][w]) {
+                        mapObj[normKey][w] = src[w];
+                    }
+                }
+            }
+        }
+        delete mapObj[rawKey];
+    });
+}
+
+function normalizeProviderMaps() {
+    normalizeProviderKeyInMap(providerDeductions, true);
+    normalizeProviderKeyInMap(providerExtras, true);
+    normalizeProviderKeyInMap(providerFacturas, false);
 }
 
 // Sincronizar todos los contratistas del directorio que tengan tarifas pactadas con el motor de liquidación de pagos
@@ -1106,7 +1141,7 @@ function updateInitialProviderSelect() {
     const select = document.getElementById('initial-provider-select');
     if (!select) return;
     const currentVal = select.value;
-    select.innerHTML = '<option value="">-- Seleccionar Proveedor --</option>';
+    select.innerHTML = '<option value="">-- Seleccionar Proveedor --</option><option value="ALL">👥 Todos los Proveedores (Vista Conjunta)</option>';
 
     // Unir nombres de tablaOferta y proveedoresRegistrados
     const providerMap = new Map();
@@ -1328,7 +1363,7 @@ function renderTable() {
 
     // Construcción en bloque para máximo rendimiento en el navegador (evita miles de reflujos del DOM)
     const rowsHtml = filteredData.map(item => {
-        const provPrices = tablaOferta[item.proveedor];
+        const provPrices = tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
         const priceInfo = findProviderPrice(item.actividad, provPrices);
         let activityHTML = '';
 
@@ -1400,6 +1435,7 @@ function handleCheckboxChange(e) {
 
     const item = currentOTData.find(d => d.id === id);
     if (!item) return;
+    const itemProv = normalizeProviderName(item.proveedor) || selectedProvider;
 
     if (isChecked) {
         if (item.semana !== null && item.semana !== sem) {
@@ -1409,8 +1445,8 @@ function handleCheckboxChange(e) {
                 return;
             }
             if (item.actividad.toUpperCase().includes('RECLAMO')) {
-                if (providerDeductions[selectedProvider] && providerDeductions[selectedProvider][item.semana]) {
-                    providerDeductions[selectedProvider][item.semana] = providerDeductions[selectedProvider][item.semana].filter(d => d.linkedId !== item.id);
+                if (providerDeductions[itemProv] && providerDeductions[itemProv][item.semana]) {
+                    providerDeductions[itemProv][item.semana] = providerDeductions[itemProv][item.semana].filter(d => d.linkedId !== item.id);
                 }
             }
         }
@@ -1419,8 +1455,9 @@ function handleCheckboxChange(e) {
             const monto = prompt(`La OT ${item.orden} es un RECLAMO.\n¿Cuánto deseas descontar al proveedor? (Ingresa el monto o deja en 0 si no aplica descuento)`, "0");
             const amt = parseFloat(monto);
             if (!isNaN(amt) && amt > 0) {
-                if (!providerDeductions[selectedProvider]) providerDeductions[selectedProvider] = {1:[], 2:[], 3:[], 4:[]};
-                providerDeductions[selectedProvider][sem].push({
+                if (!providerDeductions[itemProv]) providerDeductions[itemProv] = {1:[], 2:[], 3:[], 4:[]};
+                if (!Array.isArray(providerDeductions[itemProv][sem])) providerDeductions[itemProv][sem] = [];
+                providerDeductions[itemProv][sem].push({
                     name: `OT ${item.orden} - Reclamo`,
                     amount: amt,
                     linkedId: item.id
@@ -1436,8 +1473,8 @@ function handleCheckboxChange(e) {
         }
 
         if (item.actividad.toUpperCase().includes('RECLAMO')) {
-            if (providerDeductions[selectedProvider] && providerDeductions[selectedProvider][item.semana]) {
-                 providerDeductions[selectedProvider][item.semana] = providerDeductions[selectedProvider][item.semana].filter(d => d.linkedId !== item.id);
+            if (providerDeductions[itemProv] && providerDeductions[itemProv][item.semana]) {
+                 providerDeductions[itemProv][item.semana] = providerDeductions[itemProv][item.semana].filter(d => d.linkedId !== item.id);
             }
         }
         item.semana = null;
@@ -1482,12 +1519,12 @@ function normalizeActivityTerms(actStr) {
     return s;
 }
 
-// Function for 'Homologación de Términos' con memorización en caché para máximo rendimiento
+// Function for 'Homologación de Términos' con memorización en caché aislada por proveedor
 function findProviderPrice(actividadStr, providerPrices) {
     if (!providerPrices || !actividadStr) return { price: 0, mappedName: actividadStr || 'Sin Especificar' };
     
-    // Consulta en caché instantánea O(1)
-    const cacheKey = (selectedProvider || 'ALL') + ':::' + actividadStr;
+    // Consulta en caché instantánea O(1) usando identidad única del tarifario del proveedor
+    const cacheKey = getProviderPricesCachePrefix(providerPrices) + ':::' + actividadStr;
     if (priceSearchCache.has(cacheKey)) {
         return priceSearchCache.get(cacheKey);
     }
@@ -1581,304 +1618,545 @@ function findProviderPrice(actividadStr, providerPrices) {
     return result;
 }
 
-function calculateAndRenderSummary() {
-    summaryCards.innerHTML = '';
-    
-    let totals = {
-        sem1: 0,
-        sem2: 0,
-        sem3: 0,
-        sem4: 0,
-        total: 0
-    };
+function getProviderWeekExtrasList(provName, w, selectedMonth) {
+    const entry = providerExtras[provName];
+    if (!entry) return [];
+    if (Array.isArray(entry[w])) return entry[w];
+    if (selectedMonth && entry[selectedMonth] && Array.isArray(entry[selectedMonth][w])) return entry[selectedMonth][w];
+    // Revisar si existen extras guardados bajo algún mes legacy
+    const legacyMonthKey = Object.keys(entry).find(k => isNaN(Number(k)) && entry[k] && Array.isArray(entry[k][w]) && entry[k][w].length > 0);
+    return legacyMonthKey ? entry[legacyMonthKey][w] : [];
+}
 
-    const selectedMonth = document.getElementById('month-filter')?.value || 'ALL';
+function getProviderWeekInvoice(provName, w, selectedMonth) {
+    const entry = providerFacturas[provName];
+    if (!entry) return '';
+    if (typeof entry[w] === 'string' && entry[w]) return entry[w];
+    if (selectedMonth && entry[selectedMonth] && entry[selectedMonth][w]) return entry[selectedMonth][w];
+    return '';
+}
 
-    // Para el Consolidado de Pago por Semana NO filtramos por mes NI por término de búsqueda.
-    // Lo asignado a una semana de pago se mantiene siempre visible en el consolidado general.
-    const consolidatedData = currentOTData.filter(d => {
-        if (!d.semana) return false;
-        return selectedProvider === 'ALL' || areProviderNamesEqual(d.proveedor, selectedProvider);
+function getProviderWeekDeductions(provName, w) {
+    const entry = providerDeductions[provName];
+    if (!entry || !Array.isArray(entry[w])) return [];
+    return entry[w];
+}
+
+function collectActiveConsolidatedProviders(selectedMonth) {
+    const providerSet = new Set();
+    currentOTData.forEach(d => {
+        if (d.semana >= 1 && d.semana <= 4 && d.proveedor) {
+            const norm = normalizeProviderName(d.proveedor);
+            if (norm) providerSet.add(norm);
+        }
     });
-
-    let consolidatedByWeek = {
-        1: { data: {}, total: 0, hasData: false },
-        2: { data: {}, total: 0, hasData: false },
-        3: { data: {}, total: 0, hasData: false },
-        4: { data: {}, total: 0, hasData: false }
-    };
-
-    consolidatedData.forEach(item => {
-        if (item.semana) {
-            const providerPrices = tablaOferta[item.proveedor];
-            const { price, mappedName } = findProviderPrice(item.actividad, providerPrices);
-            
-            totals[`sem${item.semana}`] += price;
-            totals.total += price;
-
-            const weekData = consolidatedByWeek[item.semana];
-            weekData.hasData = true;
-            if (!weekData.data[mappedName]) {
-                weekData.data[mappedName] = { cantidad: 0, precioUnitario: price, total: 0 };
+    [providerExtras, providerDeductions].forEach(mapObj => {
+        if (!mapObj || typeof mapObj !== 'object') return;
+        Object.keys(mapObj).forEach(rawProv => {
+            const norm = normalizeProviderName(rawProv);
+            if (!norm) return;
+            const pObj = mapObj[rawProv];
+            if (!pObj || typeof pObj !== 'object') return;
+            for (let w = 1; w <= 4; w++) {
+                if (Array.isArray(pObj[w]) && pObj[w].length > 0) {
+                    providerSet.add(norm);
+                    break;
+                }
+                if (selectedMonth && pObj[selectedMonth] && Array.isArray(pObj[selectedMonth][w]) && pObj[selectedMonth][w].length > 0) {
+                    providerSet.add(norm);
+                    break;
+                }
             }
-            weekData.data[mappedName].cantidad += 1;
-            weekData.data[mappedName].total += price;
-            weekData.total += price;
+        });
+    });
+    return Array.from(providerSet).sort((a, b) => a.localeCompare(b));
+}
+
+function syncConsolidadoToolbarUI() {
+    const btnScopeAll = document.getElementById('btn-consolidado-scope-all');
+    const btnScopeCurrent = document.getElementById('btn-consolidado-scope-current');
+    const btnGroupProv = document.getElementById('btn-consolidado-group-provider');
+    const btnGroupWeek = document.getElementById('btn-consolidado-group-week');
+
+    if (btnScopeAll && btnScopeCurrent) {
+        btnScopeAll.classList.toggle('active', consolidadoScope === 'ALL');
+        btnScopeCurrent.classList.toggle('active', consolidadoScope === 'CURRENT');
+        const activeLabel = (selectedProvider && selectedProvider !== 'ALL') ? `👤 Solo ${normalizeProviderName(selectedProvider)}` : '👤 Solo Proveedor Activo';
+        btnScopeCurrent.textContent = activeLabel;
+    }
+    if (btnGroupProv && btnGroupWeek) {
+        btnGroupProv.classList.toggle('active', consolidadoGroupBy === 'PROVIDER');
+        btnGroupWeek.classList.toggle('active', consolidadoGroupBy === 'WEEK');
+    }
+}
+
+document.getElementById('btn-consolidado-scope-all')?.addEventListener('click', () => {
+    consolidadoScope = 'ALL';
+    calculateAndRenderSummary();
+});
+document.getElementById('btn-consolidado-scope-current')?.addEventListener('click', () => {
+    consolidadoScope = 'CURRENT';
+    consolidadoFilterProvider = 'ALL';
+    calculateAndRenderSummary();
+});
+document.getElementById('btn-consolidado-group-provider')?.addEventListener('click', () => {
+    consolidadoGroupBy = 'PROVIDER';
+    calculateAndRenderSummary();
+});
+document.getElementById('btn-consolidado-group-week')?.addEventListener('click', () => {
+    consolidadoGroupBy = 'WEEK';
+    calculateAndRenderSummary();
+});
+
+function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTitle = true) {
+    let tbodyHTML = '';
+    Object.keys(week.data).forEach(act => {
+        const row = week.data[act];
+        const isZeroPrice = row.precioUnitario === 0;
+        if (isZeroPrice) {
+            tbodyHTML += `
+                <tr style="background-color: rgba(220, 38, 38, 0.06);">
+                    <td style="color: var(--danger); font-weight: 600;">
+                        ${escapeHtml(act)}
+                        <span style="display: block; font-size: 0.72rem; font-weight: 700; color: #DC2626; margin-top: 2px;">
+                            ⚠️ Tarifa C$0.00 (No encontrada en oferta). Haz clic en ✏️ en la tabla superior para asociarla
+                        </span>
+                    </td>
+                    <td style="text-align:center; color: var(--danger); font-weight:bold;">${row.cantidad}</td>
+                    <td style="text-align:right; color: var(--danger); font-weight:bold;">C$0.00</td>
+                    <td style="text-align:right; font-weight:bold; color:var(--danger);">C$0.00</td>
+                </tr>
+            `;
+        } else {
+            tbodyHTML += `
+                <tr>
+                    <td>${escapeHtml(act)}</td>
+                    <td style="text-align:center;">${row.cantidad}</td>
+                    <td style="text-align:right;">${formatMoneyNIO(row.precioUnitario)}</td>
+                    <td style="text-align:right; font-weight:600; color:var(--accent);">${formatMoneyNIO(row.total)}</td>
+                </tr>
+            `;
         }
     });
 
-    const container = document.getElementById('consolidated-weeks-container');
-    if (container) {
-        container.innerHTML = '';
-        let generatedAny = false;
+    let dedBodyHTML = '';
+    const weekDeds = week.deductions || [];
+    if (weekDeds.length > 0) {
+        weekDeds.forEach((ded, idx) => {
+            dedBodyHTML += `
+                <tr style="background-color: rgba(220, 38, 38, 0.05);">
+                    <td colspan="2" style="color: var(--danger);"><span style="font-size: 0.75rem; background: var(--danger); color: white; padding: 2px 6px; border-radius: 4px; margin-right: 8px;">Reclamo</span> ${escapeHtml(ded.name)}</td>
+                    <td style="text-align:right;"></td>
+                    <td style="text-align:right; font-weight:600; color:var(--danger);">-C$${ded.amount.toLocaleString('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                        <button class="btn-icon btn-remove-deduction" data-provider="${escapeHtml(provName)}" data-week="${w}" data-idx="${idx}" style="margin-left: 10px; color: var(--danger); padding: 0;" title="Eliminar deducción">✖</button>
+                    </td>
+                </tr>
+            `;
+        });
+    }
+
+    let extrasListHTML = '';
+    const weekExtras = week.extras || [];
+    if (weekExtras.length > 0) {
+        extrasListHTML = `
+            <div style="padding: 0.5rem 1rem; background: rgba(16, 185, 129, 0.05); border-top: 1px solid var(--glass-border); font-size: 0.8rem;">
+                <strong style="color: #10B981; display: block; margin-bottom: 0.3rem;">Extras Añadidos en Semana ${w} (${escapeHtml(provName)}):</strong>
+                <ul style="list-style: none; padding: 0; margin: 0;">
+                    ${weekExtras.map((extra, idx) => `
+                        <li style="display: flex; justify-content: space-between; margin-bottom: 0.2rem; align-items: center;">
+                            <span>[${escapeHtml(extra.fecha)}] Orden: ${escapeHtml(extra.orden)} - ${escapeHtml(extra.actividad)} (${formatMoneyNIO(extra.valor)})</span>
+                            <button class="btn-icon btn-remove-extra" data-provider="${escapeHtml(provName)}" data-week="${w}" data-idx="${idx}" style="color: var(--danger); padding: 0 4px;" title="Eliminar extra">✖</button>
+                        </li>
+                    `).join('')}
+                </ul>
+            </div>
+        `;
+    }
+
+    const wColor = {
+        1: '#3B82F6', // Azul
+        2: '#F59E0B', // Naranja
+        3: '#8B5CF6', // Púrpura
+        4: '#14B8A6'  // Teal
+    }[w];
+
+    const providerPill = showProviderTagInTitle
+        ? `<span class="provider-name-badge">🏷️ ${escapeHtml(provName)}</span>`
+        : '';
+
+    return `
+        <div style="margin-bottom: 1.5rem; border: 1px solid ${wColor}80; border-radius: 10px; overflow: hidden; background: var(--bg-panel); box-shadow: 0 4px 6px -1px ${wColor}22;">
+            <div style="background: ${wColor}15; border-bottom: 1px solid ${wColor}40; padding: 0.8rem 1.2rem; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.6rem;">
+                <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
+                    <h4 style="margin: 0; font-size: 1.08rem; color: ${wColor}; font-weight: 800; text-shadow: 0 1px 2px rgba(0,0,0,0.06);">Semana ${w}</h4>
+                    ${providerPill}
+                    <input type="text" class="custom-input invoice-input" data-provider="${escapeHtml(provName)}" data-week="${w}" placeholder="No. Factura" value="${escapeHtml(week.factura || '')}" style="padding: 0.3rem 0.5rem; font-size: 0.85rem; width: 150px; border-color: ${wColor}40;" title="Factura de ${escapeHtml(provName)} - Semana ${w}">
+                </div>
+                <button class="btn btn-primary btn-pdf-dynamic" data-provider="${escapeHtml(provName)}" data-week="${w}" style="background-color: ${wColor}; border-color: ${wColor}; color: white; padding: 0.4rem 0.85rem; font-size: 0.8rem; display: flex; align-items: center; gap: 0.45rem; transition: all 0.2s;" title="Descargar PDF individual de ${escapeHtml(provName)} - Semana ${w}">📄 Descargar PDF</button>
+            </div>
+            <div class="table-scroll" style="max-height: none;">
+                <table class="data-table">
+                   <thead>
+                        <tr>
+                            <th>Actividad</th>
+                            <th style="text-align:center;">Cantidad</th>
+                            <th style="text-align:right;">Valor Unitario</th>
+                            <th style="text-align:right;">Total</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${tbodyHTML}
+                        ${dedBodyHTML}
+                    </tbody>
+                    <tfoot style="font-weight: 700; background: rgba(0,0,0,0.05);">
+                        <tr>
+                            <td colspan="3" style="text-align:right; color: ${wColor};">TOTAL A PAGAR SEMANA ${w} — ${escapeHtml(provName)}:</td>
+                            <td style="text-align:right; color: ${wColor}; font-size: 1.1rem;">${formatMoneyNIO(week.finalTotal)}</td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+            ${extrasListHTML}
+            <div style="padding: 0.85rem 1rem; background: rgba(0,0,0,0.02); display: flex; gap: 0.5rem; align-items: center; border-top: 1px solid var(--glass-border); flex-wrap: wrap;">
+                <span style="font-size: 0.8rem; font-weight: bold; color: #10B981; width: 60px;">+ Extra:</span>
+                <input type="date" id="extra-date-${cardUid}" class="custom-input" style="width: 120px; font-size: 0.85rem; padding: 0.4rem;" title="Fecha de ejecución">
+                <input type="text" id="extra-orden-${cardUid}" placeholder="No. Orden" class="custom-input" style="width: 100px; font-size: 0.85rem; padding: 0.4rem;">
+                <input type="text" id="extra-name-${cardUid}" placeholder="Actividad" class="custom-input" style="flex: 1; min-width: 140px; font-size: 0.85rem; padding: 0.4rem;">
+                <input type="number" id="extra-amount-${cardUid}" placeholder="Monto (C$)" class="custom-input" style="width: 105px; font-size: 0.85rem; padding: 0.4rem;">
+                <button class="btn btn-outline btn-add-extra" data-provider="${escapeHtml(provName)}" data-week="${w}" data-uid="${cardUid}" style="font-size: 0.8rem; padding: 0.4rem 0.8rem; color: #10B981; border-color: #10B981;">Agregar</button>
+            </div>
+            <div style="padding: 0.85rem 1rem; padding-top: 0; background: rgba(0,0,0,0.02); display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
+                <span style="font-size: 0.8rem; font-weight: bold; color: var(--danger); width: 60px;">- Reclamo:</span>
+                <input type="text" id="deduction-name-${cardUid}" placeholder="Motivo de deducción / Reclamo" class="custom-input" style="flex: 1; min-width: 160px; font-size: 0.85rem; padding: 0.4rem;">
+                <input type="number" id="deduction-amount-${cardUid}" placeholder="Monto (C$)" class="custom-input" style="width: 105px; font-size: 0.85rem; padding: 0.4rem;">
+                <button class="btn btn-outline btn-add-deduction" data-provider="${escapeHtml(provName)}" data-week="${w}" data-uid="${cardUid}" style="font-size: 0.8rem; padding: 0.4rem 0.8rem; color: var(--danger); border-color: var(--danger);">Descontar</button>
+            </div>
+        </div>
+    `;
+}
+
+function calculateAndRenderSummary() {
+    summaryCards.innerHTML = '';
+    syncConsolidadoToolbarUI();
+
+    const selectedMonth = document.getElementById('month-filter')?.value || 'ALL';
+    const allActiveProviders = collectActiveConsolidatedProviders(selectedMonth);
+    const normSelected = (selectedProvider && selectedProvider !== 'ALL') ? normalizeProviderName(selectedProvider) : '';
+
+    if (consolidadoFilterProvider !== 'ALL' && !allActiveProviders.includes(consolidadoFilterProvider)) {
+        consolidadoFilterProvider = 'ALL';
+    }
+
+    let providersToRender = allActiveProviders;
+    if (consolidadoScope === 'CURRENT' && normSelected) {
+        providersToRender = allActiveProviders.filter(p => areProviderNamesEqual(p, normSelected));
+    } else if (consolidadoScope === 'ALL' && consolidadoFilterProvider !== 'ALL') {
+        providersToRender = allActiveProviders.filter(p => areProviderNamesEqual(p, consolidadoFilterProvider));
+    }
+
+    let totals = { sem1: 0, sem2: 0, sem3: 0, sem4: 0, total: 0 };
+    const perProviderSummary = {}; // provName -> { total, weeksCount, weeks: {1..4} }
+    const perWeekBreakdown = { 1: [], 2: [], 3: [], 4: [] };
+
+    // Construir datos completos por proveedor (sobre allActiveProviders para chips, y sobre providersToRender para tarjetas)
+    const buildProviderWeeks = (provName) => {
+        const weeksMap = {};
+        let provTotal = 0;
+        let weeksCount = 0;
 
         for (let w = 1; w <= 4; w++) {
-            const week = consolidatedByWeek[w];
-            
-            // Inyectar Extras en la data de la semana antes de renderizar
-            if (!providerExtras[selectedProvider]) providerExtras[selectedProvider] = { 1: [], 2: [], 3: [], 4: [] };
-            
-            let weekExtras = [];
-            if (Array.isArray(providerExtras[selectedProvider][w])) {
-                weekExtras = providerExtras[selectedProvider][w];
-            } else if (providerExtras[selectedProvider][selectedMonth] && Array.isArray(providerExtras[selectedProvider][selectedMonth][w])) {
-                weekExtras = providerExtras[selectedProvider][selectedMonth][w];
-            }
-            
+            const week = { data: {}, total: 0, finalTotal: 0, hasData: false, deductions: [], extras: [], factura: '' };
+
+            const otItems = currentOTData.filter(d => d.semana === w && areProviderNamesEqual(d.proveedor, provName));
+            otItems.forEach(item => {
+                const providerPrices = tablaOferta[provName] || tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
+                const { price, mappedName } = findProviderPrice(item.actividad, providerPrices);
+                week.hasData = true;
+                if (!week.data[mappedName]) {
+                    week.data[mappedName] = { cantidad: 0, precioUnitario: price, total: 0 };
+                }
+                week.data[mappedName].cantidad += 1;
+                week.data[mappedName].total += price;
+                week.total += price;
+            });
+
+            const weekExtras = getProviderWeekExtrasList(provName, w, selectedMonth);
             if (weekExtras && weekExtras.length > 0) {
-                week.hasData = true; // Forzar a que la semana se muestre si hay extras
+                week.hasData = true;
+                week.extras = weekExtras;
                 weekExtras.forEach(extra => {
-                    const mappedName = extra.actividad.toUpperCase(); // Forzar mayúsculas para coincidir
+                    const mappedName = (extra.actividad || '').toUpperCase();
                     if (!week.data[mappedName]) {
                         week.data[mappedName] = { cantidad: 0, precioUnitario: extra.valor, total: 0 };
                     }
                     week.data[mappedName].cantidad += 1;
                     week.data[mappedName].total += extra.valor;
                     week.total += extra.valor;
-                    
-                    totals[`sem${w}`] += extra.valor;
-                    totals.total += extra.valor;
                 });
             }
 
-            if (week.hasData) {
-                generatedAny = true;
-                
-                let tbodyHTML = '';
-                Object.keys(week.data).forEach(act => {
-                    const row = week.data[act];
-                    const isZeroPrice = row.precioUnitario === 0;
-                    if (isZeroPrice) {
-                        tbodyHTML += `
-                            <tr style="background-color: rgba(220, 38, 38, 0.06);">
-                                <td style="color: var(--danger); font-weight: 600;">
-                                    ${act}
-                                    <span style="display: block; font-size: 0.72rem; font-weight: 700; color: #DC2626; margin-top: 2px;">
-                                        ⚠️ Tarifa C$0.00 (No encontrada en oferta). Haz clic en ✏️ en la tabla superior para asociarla
-                                    </span>
-                                </td>
-                                <td style="text-align:center; color: var(--danger); font-weight:bold;">${row.cantidad}</td>
-                                <td style="text-align:right; color: var(--danger); font-weight:bold;">C$0.00</td>
-                                <td style="text-align:right; font-weight:bold; color:var(--danger);">C$0.00</td>
-                            </tr>
-                        `;
-                    } else {
-                        tbodyHTML += `
-                            <tr>
-                                <td>${act}</td>
-                                <td style="text-align:center;">${row.cantidad}</td>
-                                <td style="text-align:right;">${formatMoneyNIO(row.precioUnitario)}</td>
-                                <td style="text-align:right; font-weight:600; color:var(--accent);">${formatMoneyNIO(row.total)}</td>
-                            </tr>
-                        `;
-                    }
-                });
+            const weekDeds = getProviderWeekDeductions(provName, w);
+            let totalDeductions = 0;
+            if (weekDeds.length > 0) {
+                week.deductions = weekDeds;
+                weekDeds.forEach(d => { totalDeductions += d.amount; });
+                week.hasData = true;
+            }
 
-                let dedBodyHTML = '';
-                let totalDeductions = 0;
-                
-                if (!providerDeductions[selectedProvider]) {
-                    providerDeductions[selectedProvider] = { 1: [], 2: [], 3: [], 4: [] };
-                }
-                const weekDeds = providerDeductions[selectedProvider][w];
-                
-                if (weekDeds && weekDeds.length > 0) {
-                    weekDeds.forEach((ded, idx) => {
-                        totalDeductions += ded.amount;
-                        dedBodyHTML += `
-                            <tr style="background-color: rgba(220, 38, 38, 0.05);">
-                                <td colspan="2" style="color: var(--danger);"><span style="font-size: 0.75rem; background: var(--danger); color: white; padding: 2px 6px; border-radius: 4px; margin-right: 8px;">Reclamo</span> ${ded.name}</td>
-                                <td style="text-align:right;"></td>
-                                <td style="text-align:right; font-weight:600; color:var(--danger);">-C$${ded.amount.toLocaleString('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-                                    <button class="btn-icon btn-remove-deduction" data-week="${w}" data-idx="${idx}" style="margin-left: 10px; color: var(--danger); padding: 0;" title="Eliminar deducción">✖</button>
-                                </td>
-                            </tr>
-                        `;
-                    });
-                }
-                
-                let extrasListHTML = '';
-                if (weekExtras && weekExtras.length > 0) {
-                    extrasListHTML = `
-                        <div style="padding: 0.5rem 1rem; background: rgba(16, 185, 129, 0.05); border-top: 1px solid var(--glass-border); font-size: 0.8rem;">
-                            <strong style="color: #10B981; display: block; margin-bottom: 0.3rem;">Extras Añadidos en esta semana:</strong>
-                            <ul style="list-style: none; padding: 0; margin: 0;">
-                                ${weekExtras.map((extra, idx) => `
-                                    <li style="display: flex; justify-content: space-between; margin-bottom: 0.2rem; align-items: center;">
-                                        <span>[${extra.fecha}] Orden: ${extra.orden} - ${extra.actividad} (${formatMoneyNIO(extra.valor)})</span>
-                                        <button class="btn-icon btn-remove-extra" data-week="${w}" data-idx="${idx}" style="color: var(--danger); padding: 0 4px;" title="Eliminar extra">✖</button>
-                                    </li>
-                                `).join('')}
-                            </ul>
+            if (week.hasData) {
+                week.finalTotal = week.total - totalDeductions;
+                week.factura = getProviderWeekInvoice(provName, w, selectedMonth);
+                weeksMap[w] = week;
+                provTotal += week.finalTotal;
+                weeksCount++;
+            }
+        }
+        return { weeks: weeksMap, total: provTotal, weeksCount };
+    };
+
+    allActiveProviders.forEach(provName => {
+        perProviderSummary[provName] = buildProviderWeeks(provName);
+    });
+
+    providersToRender.forEach(provName => {
+        const pSum = perProviderSummary[provName];
+        if (!pSum) return;
+        for (let w = 1; w <= 4; w++) {
+            const wk = pSum.weeks[w];
+            if (wk) {
+                totals[`sem${w}`] += wk.finalTotal;
+                totals.total += wk.finalTotal;
+                perWeekBreakdown[w].push({ provider: provName, total: wk.finalTotal });
+            }
+        }
+    });
+
+    // Badge contador y chips de filtro por proveedor
+    const countBadge = document.getElementById('consolidado-count-badge');
+    const chipsContainer = document.getElementById('consolidado-provider-chips');
+    let totalRenderedWeeks = 0;
+    providersToRender.forEach(p => { totalRenderedWeeks += (perProviderSummary[p]?.weeksCount || 0); });
+
+    if (countBadge) {
+        if (allActiveProviders.length > 0) {
+            countBadge.textContent = `${providersToRender.length} proveedor${providersToRender.length !== 1 ? 'es' : ''} · ${totalRenderedWeeks} corte${totalRenderedWeeks !== 1 ? 's' : ''}`;
+            countBadge.style.display = 'inline-flex';
+        } else {
+            countBadge.style.display = 'none';
+        }
+    }
+
+    if (chipsContainer) {
+        if (consolidadoScope === 'ALL' && allActiveProviders.length > 1) {
+            chipsContainer.style.display = 'flex';
+            chipsContainer.innerHTML = `
+                <button type="button" class="consolidado-chip ${consolidadoFilterProvider === 'ALL' ? 'active' : ''}" data-chip-prov="ALL">
+                    👥 Todos (${allActiveProviders.length})
+                </button>
+                ${allActiveProviders.map(p => `
+                    <button type="button" class="consolidado-chip ${consolidadoFilterProvider === p ? 'active' : ''}" data-chip-prov="${escapeHtml(p)}">
+                        🏷️ ${escapeHtml(p)} · ${formatMoneyNIO(perProviderSummary[p].total)}
+                    </button>
+                `).join('')}
+            `;
+            chipsContainer.querySelectorAll('.consolidado-chip').forEach(chip => {
+                chip.addEventListener('click', (e) => {
+                    consolidadoFilterProvider = e.currentTarget.getAttribute('data-chip-prov') || 'ALL';
+                    calculateAndRenderSummary();
+                });
+            });
+        } else {
+            chipsContainer.style.display = 'none';
+            chipsContainer.innerHTML = '';
+        }
+    }
+
+    const container = document.getElementById('consolidated-weeks-container');
+    if (container) {
+        container.innerHTML = '';
+        let generatedAny = false;
+
+        if (providersToRender.length > 0) {
+            if (consolidadoGroupBy === 'WEEK') {
+                for (let w = 1; w <= 4; w++) {
+                    const provsInWeek = providersToRender.filter(p => perProviderSummary[p]?.weeks[w]);
+                    if (provsInWeek.length === 0) continue;
+                    generatedAny = true;
+                    const wColor = { 1: '#3B82F6', 2: '#F59E0B', 3: '#8B5CF6', 4: '#14B8A6' }[w];
+                    const weekSum = provsInWeek.reduce((acc, p) => acc + perProviderSummary[p].weeks[w].finalTotal, 0);
+                    let weekGroupHTML = `
+                        <div class="week-group-banner" style="background: ${wColor}15; border-left: 4px solid ${wColor}; color: ${wColor};">
+                            <span>📅 SEMANA ${w} — Conjunto de Proveedores (${provsInWeek.length})</span>
+                            <span>Total Semana ${w}: ${formatMoneyNIO(weekSum)}</span>
                         </div>
                     `;
+                    provsInWeek.forEach(provName => {
+                        const pIdx = allActiveProviders.indexOf(provName);
+                        const cardUid = `p${pIdx}_w${w}`;
+                        weekGroupHTML += renderProviderWeekCard(provName, w, perProviderSummary[provName].weeks[w], cardUid, true);
+                    });
+                    container.innerHTML += weekGroupHTML;
                 }
+            } else {
+                providersToRender.forEach(provName => {
+                    const pSum = perProviderSummary[provName];
+                    if (!pSum || pSum.weeksCount === 0) return;
+                    generatedAny = true;
+                    const pIdx = allActiveProviders.indexOf(provName);
+                    const isActiveTop = normSelected && areProviderNamesEqual(provName, normSelected);
+                    let cardsHTML = '';
+                    for (let w = 1; w <= 4; w++) {
+                        if (pSum.weeks[w]) {
+                            const cardUid = `p${pIdx}_w${w}`;
+                            cardsHTML += renderProviderWeekCard(provName, w, pSum.weeks[w], cardUid, true);
+                        }
+                    }
+                    const switchBtnHTML = isActiveTop
+                        ? `<span style="font-size: 0.74rem; font-weight: 700; color: #065F46; background: #D1FAE5; padding: 0.2rem 0.6rem; border-radius: 999px;">✓ Activo arriba</span>`
+                        : `<button type="button" class="btn btn-outline btn-switch-provider-top" data-provider="${escapeHtml(provName)}" style="font-size: 0.75rem; padding: 0.22rem 0.65rem; border-color: var(--primary); color: var(--primary);" title="Cargar las OTs de ${escapeHtml(provName)} en la tabla superior">🔍 Ver OTs arriba</button>`;
 
-                const finalTotal = week.total - totalDeductions;
-
-                const wColor = {
-                    1: '#3B82F6', // Azul
-                    2: '#F59E0B', // Naranja
-                    3: '#8B5CF6', // Púrpura
-                    4: '#14B8A6'  // Teal
-                }[w];
-
-                if (!providerFacturas[selectedProvider]) providerFacturas[selectedProvider] = { 1: '', 2: '', 3: '', 4: '' };
-                let currentFactura = '';
-                if (typeof providerFacturas[selectedProvider][w] === 'string') {
-                    currentFactura = providerFacturas[selectedProvider][w];
-                } else if (providerFacturas[selectedProvider][selectedMonth] && providerFacturas[selectedProvider][selectedMonth][w]) {
-                    currentFactura = providerFacturas[selectedProvider][selectedMonth][w];
-                }
-
-                const tableHTML = `
-                    <div style="margin-bottom: 2rem; border: 1px solid ${wColor}80; border-radius: 8px; overflow: hidden; background: var(--bg-panel); box-shadow: 0 4px 6px -1px ${wColor}22;">
-                        <div style="background: ${wColor}15; border-bottom: 1px solid ${wColor}40; padding: 0.8rem 1.2rem; display: flex; justify-content: space-between; align-items: center;">
-                            <div style="display: flex; align-items: center; gap: 1rem;">
-                                <h4 style="margin: 0; font-size: 1.1rem; color: ${wColor}; font-weight: bold; text-shadow: 0 1px 2px rgba(0,0,0,0.1);">Semana ${w}</h4>
-                                <input type="text" class="custom-input invoice-input" data-week="${w}" placeholder="No. Factura" value="${currentFactura}" style="padding: 0.3rem 0.5rem; font-size: 0.85rem; width: 150px; border-color: ${wColor}40;" title="Factura del proveedor">
+                    container.innerHTML += `
+                        <div class="provider-consolidado-group">
+                            <div class="provider-consolidado-group-header">
+                                <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+                                    <span style="font-size: 1.05rem; font-weight: 800; color: #064E3B;">🏷️ ${escapeHtml(provName)}</span>
+                                    ${switchBtnHTML}
+                                </div>
+                                <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap;">
+                                    <span style="font-size: 0.82rem; color: var(--text-muted); font-weight: 600;">${pSum.weeksCount} semana${pSum.weeksCount !== 1 ? 's' : ''}</span>
+                                    <span style="font-size: 1rem; font-weight: 800; color: var(--primary);">Total Proveedor: ${formatMoneyNIO(pSum.total)}</span>
+                                </div>
                             </div>
-                            <button class="btn btn-primary btn-pdf-dynamic" data-week="${w}" style="background-color: ${wColor}; border-color: ${wColor}; color: white; padding: 0.4rem 0.8rem; font-size: 0.8rem; display: flex; align-items: center; gap: 0.5rem; transition: all 0.2s;">📄 Descargar PDF</button>
+                            <div class="provider-consolidado-group-body">
+                                ${cardsHTML}
+                            </div>
                         </div>
-                        <div class="table-scroll" style="max-height: none;">
-                            <table class="data-table">
-                               <thead>
-                                    <tr>
-                                        <th>Actividad</th>
-                                        <th style="text-align:center;">Cantidad</th>
-                                        <th style="text-align:right;">Valor Unitario</th>
-                                        <th style="text-align:right;">Total</th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    ${tbodyHTML}
-                                    ${dedBodyHTML}
-                                </tbody>
-                                <tfoot style="font-weight: 700; background: rgba(0,0,0,0.05);">
-                                    <tr>
-                                        <td colspan="3" style="text-align:right; color: ${wColor};">TOTAL A PAGAR SEMANA ${w}:</td>
-                                        <td style="text-align:right; color: ${wColor}; font-size: 1.1rem;">${formatMoneyNIO(finalTotal)}</td>
-                                    </tr>
-                                </tfoot>
-                            </table>
-                        </div>
-                        ${extrasListHTML}
-                        <div style="padding: 1rem; background: rgba(0,0,0,0.02); display: flex; gap: 0.5rem; align-items: center; border-top: 1px solid var(--glass-border);">
-                            <span style="font-size: 0.8rem; font-weight: bold; color: #10B981; width: 60px;">+ Extra:</span>
-                            <input type="date" id="extra-date-${w}" class="custom-input" style="width: 110px; font-size: 0.85rem; padding: 0.4rem;" title="Fecha de ejecución">
-                            <input type="text" id="extra-orden-${w}" placeholder="No. Orden" class="custom-input" style="width: 100px; font-size: 0.85rem; padding: 0.4rem;">
-                            <input type="text" id="extra-name-${w}" placeholder="Actividad" class="custom-input" style="flex: 1; font-size: 0.85rem; padding: 0.4rem;">
-                            <input type="number" id="extra-amount-${w}" placeholder="Monto (C$)" class="custom-input" style="width: 100px; font-size: 0.85rem; padding: 0.4rem;">
-                            <button class="btn btn-outline btn-add-extra" data-week="${w}" style="font-size: 0.8rem; padding: 0.4rem 0.8rem; color: #10B981; border-color: #10B981;">Agregar</button>
-                        </div>
-                        <div style="padding: 1rem; padding-top: 0; background: rgba(0,0,0,0.02); display: flex; gap: 0.5rem; align-items: center;">
-                            <span style="font-size: 0.8rem; font-weight: bold; color: var(--danger); width: 60px;">- Reclamo:</span>
-                            <input type="text" id="deduction-name-${w}" placeholder="Motivo de deducción / Reclamo" class="custom-input" style="flex: 1; font-size: 0.85rem; padding: 0.4rem;">
-                            <input type="number" id="deduction-amount-${w}" placeholder="Monto (C$)" class="custom-input" style="width: 100px; font-size: 0.85rem; padding: 0.4rem;">
-                            <button class="btn btn-outline btn-add-deduction" data-week="${w}" style="font-size: 0.8rem; padding: 0.4rem 0.8rem; color: var(--danger); border-color: var(--danger);">Descontar</button>
-                        </div>
-                    </div>
-                `;
-                container.innerHTML += tableHTML;
+                    `;
+                });
             }
         }
 
         if (!generatedAny) {
-            container.innerHTML = '<p style="color: var(--text-muted); text-align: center; margin: 2rem 0;">No hay actividades validadas. Seleccione actividades arriba para ver los consolidados.</p>';
+            const emptyMsg = (consolidadoScope === 'CURRENT' && normSelected)
+                ? `No hay actividades validadas para <strong>${escapeHtml(normSelected)}</strong>. Seleccione actividades arriba o cambie a <strong>Todos los Consolidados</strong>.`
+                : 'No hay actividades validadas. Seleccione actividades arriba para ver los consolidados.';
+            container.innerHTML = `<p style="color: var(--text-muted); text-align: center; margin: 2rem 0;">${emptyMsg}</p>`;
         } else {
-            document.querySelectorAll('.btn-pdf-dynamic').forEach(btn => {
+            container.querySelectorAll('.btn-switch-provider-top').forEach(btn => {
+                btn.addEventListener('click', (e) => {
+                    const targetProv = e.currentTarget.getAttribute('data-provider');
+                    const sel = document.getElementById('initial-provider-select');
+                    if (targetProv && sel) {
+                        selectedProvider = normalizeProviderName(targetProv);
+                        sel.value = selectedProvider;
+                        clearPriceSearchCache();
+                        renderTable();
+                        updateProviderPricesTable();
+                        calculateAndRenderSummary();
+                        document.getElementById('table-body')?.closest('.table-container')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }
+                });
+            });
+
+            container.querySelectorAll('.btn-pdf-dynamic').forEach(btn => {
                 btn.addEventListener('click', handlePDFGeneration);
             });
-            
-            document.querySelectorAll('.btn-add-deduction').forEach(btn => {
+
+            container.querySelectorAll('.btn-add-deduction').forEach(btn => {
                 btn.addEventListener('click', (e) => {
-                    const w = parseInt(e.target.getAttribute('data-week'));
-                    const nameInput = document.getElementById(`deduction-name-${w}`);
-                    const amountInput = document.getElementById(`deduction-amount-${w}`);
-                    const name = nameInput.value.trim();
-                    const amount = parseFloat(amountInput.value);
-                    
-                    if (name && !isNaN(amount) && amount > 0) {
-                        if (!providerDeductions[selectedProvider]) providerDeductions[selectedProvider] = { 1: [], 2: [], 3: [], 4: [] };
-                        providerDeductions[selectedProvider][w].push({ name, amount });
+                    const el = e.currentTarget;
+                    const prov = normalizeProviderName(el.getAttribute('data-provider'));
+                    const w = parseInt(el.getAttribute('data-week'), 10);
+                    const uid = el.getAttribute('data-uid');
+                    const nameInput = document.getElementById(`deduction-name-${uid}`);
+                    const amountInput = document.getElementById(`deduction-amount-${uid}`);
+                    const name = nameInput?.value.trim() || '';
+                    const amount = parseFloat(amountInput?.value);
+
+                    if (prov && name && !isNaN(amount) && amount > 0) {
+                        if (!providerDeductions[prov]) providerDeductions[prov] = { 1: [], 2: [], 3: [], 4: [] };
+                        if (!Array.isArray(providerDeductions[prov][w])) providerDeductions[prov][w] = [];
+                        providerDeductions[prov][w].push({ name, amount });
                         calculateAndRenderSummary();
+                        debouncedSaveWorkspaceState();
                     } else {
                         alert("Por favor ingrese un motivo válido y un monto mayor a 0.");
                     }
                 });
             });
 
-            document.querySelectorAll('.btn-remove-deduction').forEach(btn => {
+            container.querySelectorAll('.btn-remove-deduction').forEach(btn => {
                 btn.addEventListener('click', (e) => {
-                    const w = parseInt(e.target.getAttribute('data-week'));
-                    const idx = parseInt(e.target.getAttribute('data-idx'));
-                    providerDeductions[selectedProvider][w].splice(idx, 1);
-                    calculateAndRenderSummary();
+                    const el = e.currentTarget;
+                    const prov = normalizeProviderName(el.getAttribute('data-provider'));
+                    const w = parseInt(el.getAttribute('data-week'), 10);
+                    const idx = parseInt(el.getAttribute('data-idx'), 10);
+                    if (providerDeductions[prov] && Array.isArray(providerDeductions[prov][w])) {
+                        providerDeductions[prov][w].splice(idx, 1);
+                        calculateAndRenderSummary();
+                        debouncedSaveWorkspaceState();
+                    }
                 });
             });
 
-            document.querySelectorAll('.btn-add-extra').forEach(btn => {
+            container.querySelectorAll('.btn-add-extra').forEach(btn => {
                 btn.addEventListener('click', (e) => {
-                    const w = parseInt(e.target.getAttribute('data-week'));
-                    const dateInput = document.getElementById(`extra-date-${w}`);
-                    const ordenInput = document.getElementById(`extra-orden-${w}`);
-                    const nameInput = document.getElementById(`extra-name-${w}`);
-                    const amountInput = document.getElementById(`extra-amount-${w}`);
-                    
-                    const fecha = dateInput.value;
-                    const orden = ordenInput.value.trim();
-                    const actividad = nameInput.value.trim();
-                    const valor = parseFloat(amountInput.value);
-                    
-                    if (fecha && orden && actividad && !isNaN(valor) && valor > 0) {
-                        if (!providerExtras[selectedProvider]) providerExtras[selectedProvider] = { 1: [], 2: [], 3: [], 4: [] };
-                        if (!Array.isArray(providerExtras[selectedProvider][w])) providerExtras[selectedProvider][w] = [];
-                        providerExtras[selectedProvider][w].push({ fecha, orden, actividad, valor });
+                    const el = e.currentTarget;
+                    const prov = normalizeProviderName(el.getAttribute('data-provider'));
+                    const w = parseInt(el.getAttribute('data-week'), 10);
+                    const uid = el.getAttribute('data-uid');
+                    const dateInput = document.getElementById(`extra-date-${uid}`);
+                    const ordenInput = document.getElementById(`extra-orden-${uid}`);
+                    const nameInput = document.getElementById(`extra-name-${uid}`);
+                    const amountInput = document.getElementById(`extra-amount-${uid}`);
+
+                    const fecha = dateInput?.value || '';
+                    const orden = ordenInput?.value.trim() || '';
+                    const actividad = nameInput?.value.trim() || '';
+                    const valor = parseFloat(amountInput?.value);
+
+                    if (prov && fecha && orden && actividad && !isNaN(valor) && valor > 0) {
+                        if (!providerExtras[prov]) providerExtras[prov] = { 1: [], 2: [], 3: [], 4: [] };
+                        if (!Array.isArray(providerExtras[prov][w])) providerExtras[prov][w] = [];
+                        providerExtras[prov][w].push({ fecha, orden, actividad, valor });
                         calculateAndRenderSummary();
+                        debouncedSaveWorkspaceState();
                     } else {
                         alert("Por favor complete Fecha, No. Orden, Actividad y un Valor mayor a 0.");
                     }
                 });
             });
 
-            document.querySelectorAll('.btn-remove-extra').forEach(btn => {
+            container.querySelectorAll('.btn-remove-extra').forEach(btn => {
                 btn.addEventListener('click', (e) => {
-                    const w = parseInt(e.target.getAttribute('data-week'));
-                    const idx = parseInt(e.target.getAttribute('data-idx'));
-                    if (Array.isArray(providerExtras[selectedProvider][w])) {
-                        providerExtras[selectedProvider][w].splice(idx, 1);
-                    } else if (providerExtras[selectedProvider][selectedMonth] && Array.isArray(providerExtras[selectedProvider][selectedMonth][w])) {
-                        providerExtras[selectedProvider][selectedMonth][w].splice(idx, 1);
+                    const el = e.currentTarget;
+                    const prov = normalizeProviderName(el.getAttribute('data-provider'));
+                    const w = parseInt(el.getAttribute('data-week'), 10);
+                    const idx = parseInt(el.getAttribute('data-idx'), 10);
+                    if (providerExtras[prov]) {
+                        if (Array.isArray(providerExtras[prov][w])) {
+                            providerExtras[prov][w].splice(idx, 1);
+                        } else if (providerExtras[prov][selectedMonth] && Array.isArray(providerExtras[prov][selectedMonth][w])) {
+                            providerExtras[prov][selectedMonth][w].splice(idx, 1);
+                        } else {
+                            const legacyK = Object.keys(providerExtras[prov]).find(k => isNaN(Number(k)) && providerExtras[prov][k] && Array.isArray(providerExtras[prov][k][w]));
+                            if (legacyK) providerExtras[prov][legacyK][w].splice(idx, 1);
+                        }
+                        calculateAndRenderSummary();
+                        debouncedSaveWorkspaceState();
                     }
-                    calculateAndRenderSummary();
                 });
             });
 
-            document.querySelectorAll('.invoice-input').forEach(input => {
+            container.querySelectorAll('.invoice-input').forEach(input => {
                 input.addEventListener('change', (e) => {
-                    const w = parseInt(e.target.getAttribute('data-week'));
-                    if (!providerFacturas[selectedProvider]) providerFacturas[selectedProvider] = { 1: '', 2: '', 3: '', 4: '' };
-                    providerFacturas[selectedProvider][w] = e.target.value;
+                    const el = e.currentTarget;
+                    const prov = normalizeProviderName(el.getAttribute('data-provider'));
+                    const w = parseInt(el.getAttribute('data-week'), 10);
+                    if (!prov) return;
+                    if (!providerFacturas[prov]) providerFacturas[prov] = { 1: '', 2: '', 3: '', 4: '' };
+                    providerFacturas[prov][w] = el.value;
+                    debouncedSaveWorkspaceState();
                 });
             });
         }
@@ -1895,11 +2173,22 @@ function calculateAndRenderSummary() {
         return div;
     };
 
-    summaryCards.appendChild(createCard('Total General', totals.total, 'Suma de todas las semanas validadas'));
-    summaryCards.appendChild(createCard('Semana 1', totals.sem1, 'Corte Semana 1'));
-    summaryCards.appendChild(createCard('Semana 2', totals.sem2, 'Corte Semana 2'));
-    summaryCards.appendChild(createCard('Semana 3', totals.sem3, 'Corte Semana 3'));
-    summaryCards.appendChild(createCard('Semana 4', totals.sem4, 'Corte Semana 4'));
+    const totalSubtitle = providersToRender.length > 1
+        ? `${providersToRender.length} proveedores: ${providersToRender.map(p => `${escapeHtml(p)} (${formatMoneyNIO(perProviderSummary[p]?.total || 0)})`).join(' · ')}`
+        : (providersToRender.length === 1 ? `${escapeHtml(providersToRender[0])} — Suma de semanas validadas` : 'Suma de todas las semanas validadas');
+
+    const weekSubtitle = (w) => {
+        const items = perWeekBreakdown[w];
+        if (!items || items.length === 0) return `Corte Semana ${w}`;
+        if (items.length === 1) return `${escapeHtml(items[0].provider)} — Corte Semana ${w}`;
+        return items.map(x => `${escapeHtml(x.provider)}: ${formatMoneyNIO(x.total)}`).join(' · ');
+    };
+
+    summaryCards.appendChild(createCard('Total General', totals.total, totalSubtitle));
+    summaryCards.appendChild(createCard('Semana 1', totals.sem1, weekSubtitle(1)));
+    summaryCards.appendChild(createCard('Semana 2', totals.sem2, weekSubtitle(2)));
+    summaryCards.appendChild(createCard('Semana 3', totals.sem3, weekSubtitle(3)));
+    summaryCards.appendChild(createCard('Semana 4', totals.sem4, weekSubtitle(4)));
 }
 
 // -- Calculator Logic --
@@ -2163,10 +2452,11 @@ document.getElementById('input-load-progress')?.addEventListener('change', (e) =
             if (saveObj.deductions) providerDeductions = saveObj.deductions;
             if (saveObj.extras) providerExtras = saveObj.extras;
             if (saveObj.facturas) providerFacturas = saveObj.facturas;
+            normalizeProviderMaps();
 
             // 4. Restaurar proveedor seleccionado si venía en el JSON
             if (saveObj.selectedProvider) {
-                selectedProvider = saveObj.selectedProvider;
+                selectedProvider = normalizeProviderName(saveObj.selectedProvider);
                 const initialSelect = document.getElementById('initial-provider-select');
                 if (initialSelect && (selectedProvider === 'ALL' || tablaOferta[selectedProvider])) {
                     initialSelect.value = selectedProvider;
@@ -2207,15 +2497,17 @@ document.getElementById('input-load-progress')?.addEventListener('change', (e) =
 
 // -- PDF Generation --
 function handlePDFGeneration(e) {
-    const weekStr = e.target.getAttribute('data-week');
-    const targetWeek = parseInt(weekStr);
+    const btn = e.currentTarget || e.target.closest('.btn-pdf-dynamic');
+    const weekStr = btn?.getAttribute('data-week');
+    const targetWeek = parseInt(weekStr, 10);
+    const targetProvider = normalizeProviderName(btn?.getAttribute('data-provider') || selectedProvider);
     
     if (!window.jspdf || !window.jspdf.jsPDF) {
         alert("Librería PDF no cargada aún. Por favor espera un segundo y vuelve a intentar.");
         return;
     }
     
-    if (!selectedProvider || selectedProvider === 'ALL') {
+    if (!targetProvider || targetProvider === 'ALL') {
         alert("Por favor, selecciona un proveedor específico para generar el reporte.");
         return;
     }
@@ -2238,36 +2530,30 @@ function handlePDFGeneration(e) {
     doc.setTextColor(grisOscuro[0], grisOscuro[1], grisOscuro[2]);
     doc.setFontSize(12);
     doc.setFont("helvetica", "normal");
-    doc.text(`Proveedor: ${selectedProvider}`, 40, 75);
+    doc.text(`Proveedor: ${targetProvider}`, 40, 75);
     doc.text(`Fecha de Emisión: ${reportDate}`, 40, 95);
 
     const selectedMonth = document.getElementById('month-filter')?.value || 'ALL';
     
-    let invoiceNum = 'N/A';
-    if (providerFacturas[selectedProvider]) {
-        if (typeof providerFacturas[selectedProvider][targetWeek] === 'string' && providerFacturas[selectedProvider][targetWeek]) {
-            invoiceNum = providerFacturas[selectedProvider][targetWeek];
-        } else if (providerFacturas[selectedProvider][selectedMonth] && providerFacturas[selectedProvider][selectedMonth][targetWeek]) {
-            invoiceNum = providerFacturas[selectedProvider][selectedMonth][targetWeek];
-        }
-    }
+    const invoiceNum = getProviderWeekInvoice(targetProvider, targetWeek, selectedMonth) || 'N/A';
     
     doc.setFont("helvetica", "bold");
     doc.text(`Factura / Referencia: ${invoiceNum}`, 40, 115);
     doc.setFont("helvetica", "normal");
     
-    const filteredData = currentOTData.filter(d => areProviderNamesEqual(d.proveedor, selectedProvider));
+    const filteredData = currentOTData.filter(d => areProviderNamesEqual(d.proveedor, targetProvider));
     const validatedActivities = filteredData.filter(d => d.semana === targetWeek);
+    const weekExtrasForPDF = getProviderWeekExtrasList(targetProvider, targetWeek, selectedMonth);
     
-    if(validatedActivities.length === 0) {
-        alert(`No hay actividades validadas para la Semana ${targetWeek} de este proveedor.`);
+    if (validatedActivities.length === 0 && weekExtrasForPDF.length === 0) {
+        alert(`No hay actividades validadas para la Semana ${targetWeek} de ${targetProvider}.`);
         return;
     }
     
     // Detalle de OTs
     doc.setFontSize(14);
     doc.setFont("helvetica", "bold");
-    doc.text(`Detalle de Actividades - Semana ${targetWeek}`, 40, 130);
+    doc.text(`Detalle de Actividades - Semana ${targetWeek} (${targetProvider})`, 40, 130);
     
     const detailData = validatedActivities.map(item => [
         item.orden,
@@ -2278,15 +2564,6 @@ function handlePDFGeneration(e) {
     
     // Agregamos los extras al detalle también
     let totalExtras = 0;
-    let weekExtrasForPDF = [];
-    if (providerExtras[selectedProvider]) {
-        if (Array.isArray(providerExtras[selectedProvider][targetWeek])) {
-            weekExtrasForPDF = providerExtras[selectedProvider][targetWeek];
-        } else if (providerExtras[selectedProvider][selectedMonth] && Array.isArray(providerExtras[selectedProvider][selectedMonth][targetWeek])) {
-            weekExtrasForPDF = providerExtras[selectedProvider][selectedMonth][targetWeek];
-        }
-    }
-    
     if (weekExtrasForPDF && weekExtrasForPDF.length > 0) {
         weekExtrasForPDF.forEach(extra => {
             detailData.push([
@@ -2313,7 +2590,7 @@ function handlePDFGeneration(e) {
     let grandTotal = 0;
     
     validatedActivities.forEach(item => {
-        const providerPrices = tablaOferta[item.proveedor];
+        const providerPrices = tablaOferta[targetProvider] || tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
         const { price, mappedName } = findProviderPrice(item.actividad, providerPrices);
         
         if (!consolidatedData[mappedName]) {
@@ -2354,9 +2631,9 @@ function handlePDFGeneration(e) {
     
     // Add deductions to PDF
     let totalDeductions = 0;
-    if (providerDeductions[selectedProvider] && providerDeductions[selectedProvider][targetWeek]) {
-        const weekDeds = providerDeductions[selectedProvider][targetWeek];
-        weekDeds.forEach(ded => {
+    const weekDedsForPDF = getProviderWeekDeductions(targetProvider, targetWeek);
+    if (weekDedsForPDF.length > 0) {
+        weekDedsForPDF.forEach(ded => {
             // Support multi-month deduction filtering
             if (ded.linkedId && selectedMonth !== 'ALL') {
                 const linkedItem = currentOTData.find(d => d.id === ded.linkedId);
@@ -2378,7 +2655,7 @@ function handlePDFGeneration(e) {
     
     doc.setFontSize(14);
     doc.setFont("helvetica", "bold");
-    doc.text(`Consolidado de Pagos - Semana ${targetWeek}`, 40, finalY + 30);
+    doc.text(`Consolidado de Pagos - Semana ${targetWeek} (${targetProvider})`, 40, finalY + 30);
     
     doc.autoTable({
         startY: finalY + 40,
@@ -2400,9 +2677,8 @@ function handlePDFGeneration(e) {
     validatedActivities.forEach(item => {
         if (item.orden) paidOTList.push(item.orden);
     });
-    if (providerExtras[selectedProvider] && providerExtras[selectedProvider][selectedMonth] && providerExtras[selectedProvider][selectedMonth][targetWeek]) {
-        const weekExtras = providerExtras[selectedProvider][selectedMonth][targetWeek];
-        weekExtras.forEach(extra => {
+    if (weekExtrasForPDF && weekExtrasForPDF.length > 0) {
+        weekExtrasForPDF.forEach(extra => {
             if (extra.orden) paidOTList.push(`${extra.orden} (Extra)`);
         });
     }
@@ -2447,9 +2723,9 @@ function handlePDFGeneration(e) {
     doc.text("MAESTROS DE SINSA", 100, finalY + 55);
 
     doc.line(360, finalY + 40, 530, finalY + 40);
-    doc.text(`PROVEEDOR: ${selectedProvider}`, 360, finalY + 55);
+    doc.text(`PROVEEDOR: ${targetProvider}`, 360, finalY + 55);
 
-    doc.save(`Reporte_Validacion_${selectedProvider}_Semana_${targetWeek}.pdf`);
+    doc.save(`Reporte_Validacion_${targetProvider}_Semana_${targetWeek}.pdf`);
 }
 
 // -- Theme Toggle --

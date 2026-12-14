@@ -181,9 +181,23 @@
 
                         <!-- Consolidado Table -->
                         <div class="table-container" style="margin-bottom: 1.5rem; border-left: 4px solid var(--accent);">
-                            <div class="table-header-row">
-                                <h3>Consolidado de Pago por Semana</h3>
+                            <div class="table-header-row" style="gap: 0.75rem; flex-wrap: wrap;">
+                                <div style="display: flex; align-items: center; gap: 0.7rem; flex-wrap: wrap;">
+                                    <h3 style="margin: 0;">Consolidado de Pago por Semana</h3>
+                                    <span id="consolidado-count-badge" class="consolidado-count-badge" style="display: none;"></span>
+                                </div>
+                                <div class="consolidado-toolbar" id="consolidado-toolbar">
+                                    <div class="consolidado-segmented" role="group" aria-label="Alcance del consolidado">
+                                        <button type="button" id="btn-consolidado-scope-all" class="consolidado-seg-btn active" title="Mostrar todos los proveedores con semanas validadas">👥 Todos los Consolidados</button>
+                                        <button type="button" id="btn-consolidado-scope-current" class="consolidado-seg-btn" title="Mostrar únicamente el proveedor seleccionado arriba">👤 Solo Proveedor Activo</button>
+                                    </div>
+                                    <div class="consolidado-segmented" role="group" aria-label="Agrupación del consolidado">
+                                        <button type="button" id="btn-consolidado-group-provider" class="consolidado-seg-btn active" title="Agrupar las semanas por cada proveedor">🏷️ Por Proveedor</button>
+                                        <button type="button" id="btn-consolidado-group-week" class="consolidado-seg-btn" title="Ver cada semana comparando los proveedores juntos">📅 Por Semana</button>
+                                    </div>
+                                </div>
                             </div>
+                            <div id="consolidado-provider-chips" class="consolidado-provider-chips" style="display: none;"></div>
                             <div id="consolidated-weeks-container" style="padding: 1rem;">
                                 <p style="color: var(--text-muted); text-align: center; margin: 2rem 0;">No hay actividades validadas. Seleccione actividades arriba para ver los consolidados.</p>
                             </div>

@@ -2478,6 +2478,181 @@ body {
     color: #92400E;
 }
 
+/* Consolidado Multi-Proveedor */
+.consolidado-count-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.25rem 0.7rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    background: #E6F4EA;
+    color: #065F46;
+    border: 1px solid #A7F3D0;
+}
+
+[data-theme="dark"] .consolidado-count-badge {
+    background: rgba(0, 168, 89, 0.18);
+    color: #6EE7B7;
+    border-color: rgba(16, 185, 129, 0.35);
+}
+
+.consolidado-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+}
+
+.consolidado-segmented {
+    display: inline-flex;
+    background: #F1F5F9;
+    border: 1px solid var(--glass-border);
+    border-radius: 10px;
+    padding: 3px;
+    gap: 2px;
+}
+
+[data-theme="dark"] .consolidado-segmented {
+    background: rgba(255, 255, 255, 0.05);
+}
+
+.consolidado-seg-btn {
+    border: none;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.78rem;
+    font-weight: 600;
+    padding: 0.35rem 0.7rem;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: all 0.18s ease;
+    white-space: nowrap;
+}
+
+.consolidado-seg-btn:hover {
+    color: var(--primary);
+}
+
+.consolidado-seg-btn.active {
+    background: var(--primary);
+    color: #FFFFFF;
+    box-shadow: 0 2px 6px rgba(0, 168, 89, 0.25);
+}
+
+.consolidado-provider-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem;
+    padding: 0 1rem 0.5rem 1rem;
+    border-bottom: 1px dashed var(--glass-border);
+    margin-bottom: 0.25rem;
+}
+
+.consolidado-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.3rem 0.75rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    background: #F8FAFC;
+    color: var(--text-main);
+    border: 1px solid #CBD5E1;
+    cursor: pointer;
+    transition: all 0.18s ease;
+}
+
+.consolidado-chip:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+.consolidado-chip.active {
+    background: #E6F4EA;
+    border-color: var(--primary);
+    color: #064E3B;
+    font-weight: 700;
+}
+
+[data-theme="dark"] .consolidado-chip {
+    background: rgba(255, 255, 255, 0.05);
+    border-color: rgba(255, 255, 255, 0.14);
+}
+
+[data-theme="dark"] .consolidado-chip.active {
+    background: rgba(0, 168, 89, 0.22);
+    color: #A7F3D0;
+}
+
+.provider-consolidado-group {
+    border: 1px solid #BBF7D0;
+    border-radius: 14px;
+    background: #FAFFFC;
+    margin-bottom: 1.75rem;
+    overflow: hidden;
+    box-shadow: 0 4px 14px rgba(0, 168, 89, 0.06);
+}
+
+[data-theme="dark"] .provider-consolidado-group {
+    background: rgba(16, 42, 30, 0.35);
+    border-color: rgba(16, 185, 129, 0.3);
+}
+
+.provider-consolidado-group-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    padding: 0.9rem 1.2rem;
+    background: linear-gradient(90deg, #E6F4EA, #F0FDF4);
+    border-bottom: 1px solid #BBF7D0;
+}
+
+[data-theme="dark"] .provider-consolidado-group-header {
+    background: linear-gradient(90deg, #102A1E, #143527);
+    border-bottom-color: rgba(16, 185, 129, 0.3);
+}
+
+.provider-consolidado-group-body {
+    padding: 1rem 1rem 0.2rem 1rem;
+}
+
+.provider-name-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    padding: 0.22rem 0.65rem;
+    border-radius: 999px;
+    font-size: 0.78rem;
+    font-weight: 700;
+    background: #FFFFFF;
+    color: #065F46;
+    border: 1px solid #6EE7B7;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+
+[data-theme="dark"] .provider-name-badge {
+    background: #0F291E;
+    color: #A7F3D0;
+    border-color: #059669;
+}
+
+.week-group-banner {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.65rem 1rem;
+    margin: 0.5rem 0 0.85rem 0;
+    border-radius: 10px;
+    font-weight: 700;
+    font-size: 0.95rem;
+}
+
 
 
 
