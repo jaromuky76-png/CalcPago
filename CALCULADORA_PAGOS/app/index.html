@@ -1411,6 +1411,57 @@
             </div>
         </div>
 
+        <!-- Overlay for Managing Sub-Activities / Additional Services on an OT -->
+        <div id="subtasks-modal-overlay" class="overlay hidden">
+            <div class="modal" style="max-width: 640px; width: 95%;">
+                <div class="modal-header" style="margin-bottom: 0.75rem;">
+                    <div>
+                        <h3 style="margin: 0; color: var(--primary);">➕ Servicios Adicionales en la OT</h3>
+                        <p style="font-size: 0.82rem; color: var(--text-muted); margin-top: 2px;">Agrega sub-tareas realizadas en el servicio (ej. punto eléctrico, desinstalación, bomba) con su tarifa contractual.</p>
+                    </div>
+                    <button id="close-subtasks-modal" class="btn-icon" title="Cerrar">✖</button>
+                </div>
+
+                <div id="subtasks-ot-summary" class="subtasks-ot-summary"></div>
+
+                <div class="subtasks-add-box">
+                    <div class="form-group" style="margin-bottom: 0.65rem;">
+                        <label style="font-size: 0.82rem; font-weight: 600;">Actividad Adicional del Contrato</label>
+                        <select id="subtask-offer-select" class="custom-select"></select>
+                    </div>
+                    <div id="subtask-custom-row" class="form-group hidden" style="margin-bottom: 0.65rem;">
+                        <label style="font-size: 0.82rem; font-weight: 600;">Descripción del Servicio Adicional</label>
+                        <input type="text" id="subtask-custom-text" class="custom-input" placeholder="Ej. INSTALACION DE BOMBA DE CONDENSADO">
+                    </div>
+                    <div style="display: flex; gap: 0.65rem; align-items: flex-end; flex-wrap: wrap;">
+                        <div class="form-group" style="width: 90px; margin: 0;">
+                            <label style="font-size: 0.8rem; font-weight: 600;">Cantidad</label>
+                            <input type="number" id="subtask-qty" class="custom-input" value="1" min="1" step="1">
+                        </div>
+                        <div class="form-group" style="flex: 1; min-width: 140px; margin: 0;">
+                            <label style="font-size: 0.8rem; font-weight: 600;">Tarifa Unitaria (C$)</label>
+                            <input type="number" id="subtask-unit-price" class="custom-input" placeholder="0.00" min="0" step="0.01">
+                        </div>
+                        <button type="button" id="btn-add-subtask" class="btn btn-primary" style="background: var(--primary); color: white; border: none; padding: 0.55rem 1rem; font-size: 0.85rem; font-weight: 700;">➕ Agregar</button>
+                    </div>
+                </div>
+
+                <div style="margin-top: 1rem;">
+                    <h4 style="font-size: 0.88rem; margin: 0 0 0.5rem 0; color: #064E3B;">Sub-tareas / Servicios Agregados</h4>
+                    <div id="subtasks-list-container" class="subtasks-list-container"></div>
+                </div>
+
+                <div class="subtasks-total-footer">
+                    <span>Total Cuantificado de la OT (Principal + Adicionales):</span>
+                    <strong id="subtasks-ot-grand-total" style="font-size: 1.15rem; color: var(--primary);">C$0.00</strong>
+                </div>
+
+                <div class="modal-actions" style="display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem;">
+                    <button type="button" id="done-subtasks-modal" class="btn btn-primary" style="background: var(--primary); color: white; border: none; font-size: 0.85rem;">✓ Listo</button>
+                </div>
+            </div>
+        </div>
+
         <!-- Overlay for Expediente Digital -->
         <div id="expediente-modal-overlay" class="overlay hidden">
             <div class="modal large-modal expediente-modal-window">

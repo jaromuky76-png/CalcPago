@@ -1055,21 +1055,24 @@ async function handleOTUpload(fileOrFiles) {
                     continue;
                 }
 
-                // Preservar asignaciones manuales previas si el archivo re-subido sigue diciendo 'AUN NO ASIGNADO'
+                // Preservar asignaciones manuales previas y sub-tareas agregadas al re-subir el Excel del mismo mes/archivo
                 const manualOverridesByOrder = new Map();
+                const savedSubTasksByOrder = new Map();
                 currentOTData.forEach(prev => {
+                    const sameScope = (fileMonth !== 'NO DEFINIDO') ? (prev.mes === fileMonth) : (prev.fileName === file.name);
+                    if (!sameScope || !prev.orden) return;
                     if (prev.proveedorManual && !isUnassignedProvider(prev.proveedor)) {
-                        const sameScope = (fileMonth !== 'NO DEFINIDO') ? (prev.mes === fileMonth) : (prev.fileName === file.name);
-                        if (sameScope && prev.orden) {
-                            manualOverridesByOrder.set(prev.orden, {
-                                proveedor: prev.proveedor,
-                                semana: prev.semana,
-                                actividad: prev.actividad
-                            });
-                        }
+                        manualOverridesByOrder.set(prev.orden, {
+                            proveedor: prev.proveedor,
+                            semana: prev.semana,
+                            actividad: prev.actividad
+                        });
+                    }
+                    if (Array.isArray(prev.subActividades) && prev.subActividades.length > 0) {
+                        savedSubTasksByOrder.set(prev.orden, prev.subActividades);
                     }
                 });
-                if (manualOverridesByOrder.size > 0) {
+                if (manualOverridesByOrder.size > 0 || savedSubTasksByOrder.size > 0) {
                     extracted.forEach(item => {
                         if (isUnassignedProvider(item.proveedor) && manualOverridesByOrder.has(item.orden)) {
                             const ov = manualOverridesByOrder.get(item.orden);
@@ -1078,6 +1081,9 @@ async function handleOTUpload(fileOrFiles) {
                             item.proveedorManual = true;
                             if (ov.semana) item.semana = ov.semana;
                             if (ov.actividad) item.actividad = ov.actividad;
+                        }
+                        if (savedSubTasksByOrder.has(item.orden)) {
+                            item.subActividades = savedSubTasksByOrder.get(item.orden);
                         }
                     });
                 }
@@ -1401,32 +1407,96 @@ function debouncedSaveWorkspaceState() {
     }, 350);
 }
 
-function buildActivityCellHTML(item) {
-    const provPrices = tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
-    const priceInfo = findProviderPrice(item.actividad, provPrices);
-    const safeAct = escapeHtml(item.actividad);
+function getProviderPricesMap(providerName) {
+    if (!providerName || !tablaOferta) return null;
+    return tablaOferta[providerName] || tablaOferta[normalizeProviderName(providerName)] || null;
+}
 
-    if (priceInfo.price === 0) {
-        const zeroTitle = isUnassignedProvider(item.proveedor)
-            ? '⚠️ Orden sin proveedor asignado. Elige quién la ejecutó en la columna Asignado A o haz clic aquí.'
-            : '⚠️ C$0.00: No se encontró tarifa en la oferta. Haz clic para asociar o corregir la descripción.';
-        return `
+function resolveSubTaskInfo(sub, provPrices) {
+    const qty = Math.max(1, parseFloat(sub?.cantidad) || 1);
+    const rawLabel = (sub?.actividad || sub?.offerKey || 'SERVICIO ADICIONAL').trim();
+    if (!sub?.isCustomPrice && provPrices) {
+        if (sub.offerKey && provPrices[sub.offerKey] !== undefined) {
+            const p = Number(provPrices[sub.offerKey]) || 0;
+            return { qty, unitPrice: p, subtotal: p * qty, mappedName: sub.offerKey, label: rawLabel };
+        }
+        const matched = findProviderPrice(rawLabel, provPrices);
+        if (matched.price > 0) {
+            return { qty, unitPrice: matched.price, subtotal: matched.price * qty, mappedName: matched.mappedName, label: rawLabel };
+        }
+    }
+    const unitPrice = Math.max(0, Number(sub?.precioUnitario) || 0);
+    return { qty, unitPrice, subtotal: unitPrice * qty, mappedName: rawLabel.toUpperCase(), label: rawLabel };
+}
+
+function getOTQuantification(item, providerOverride = null) {
+    const provName = providerOverride || item.proveedor;
+    const provPrices = getProviderPricesMap(provName);
+    const mainInfo = findProviderPrice(item.actividad, provPrices);
+    const resolvedSubs = Array.isArray(item.subActividades)
+        ? item.subActividades.map(sub => ({ raw: sub, ...resolveSubTaskInfo(sub, provPrices) }))
+        : [];
+    const subsTotal = resolvedSubs.reduce((acc, s) => acc + s.subtotal, 0);
+    return {
+        provPrices,
+        mainInfo,
+        resolvedSubs,
+        subsTotal,
+        grandTotal: mainInfo.price + subsTotal
+    };
+}
+
+function accumulateConsolidatedRow(targetMap, mappedName, qty, unitPrice) {
+    const baseKey = (mappedName || 'ACTIVIDAD').toUpperCase();
+    let key = baseKey;
+    if (targetMap[key] && Math.abs(targetMap[key].precioUnitario - unitPrice) > 0.009) {
+        key = `${baseKey} (C$${unitPrice.toFixed(2)})`;
+    }
+    if (!targetMap[key]) {
+        targetMap[key] = { cantidad: 0, precioUnitario: unitPrice, total: 0 };
+    }
+    targetMap[key].cantidad += qty;
+    targetMap[key].total += qty * unitPrice;
+}
+
+function buildActivityCellHTML(item) {
+    const quant = getOTQuantification(item);
+    const priceInfo = quant.mainInfo;
+    const safeAct = escapeHtml(item.actividad);
+    const subCount = quant.resolvedSubs.length;
+
+    const mainBadge = priceInfo.price === 0
+        ? `<span class="badge-zero-price btn-trigger-edit-act" data-id="${item.id}" title="${isUnassignedProvider(item.proveedor) ? '⚠️ Orden sin proveedor asignado. Elige quién la ejecutó en la columna Asignado A o haz clic aquí.' : '⚠️ C$0.00: No se encontró tarifa en la oferta. Haz clic para asociar o corregir la descripción.'}">⚠️ C$0.00 (Sin Tarifa)</span>`
+        : `<span style="font-size: 0.75rem; color: #00A859; font-weight: 600; background: rgba(0, 168, 89, 0.08); padding: 1px 6px; border-radius: 6px;">${formatMoneyNIO(priceInfo.price)}</span>`;
+
+    const subPillsHTML = subCount > 0 ? `
+        <div class="subtask-pills-list">
+            ${quant.resolvedSubs.map(s => `
+                <div class="subtask-pill-item">
+                    <span>+ ${s.qty}x ${escapeHtml(s.label)}</span>
+                    <span style="display:flex;align-items:center;gap:4px;font-weight:700;">
+                        <span>${s.subtotal > 0 ? formatMoneyNIO(s.subtotal) : '⚠️ C$0.00'}</span>
+                        <button type="button" class="btn-remove-subtask-inline" data-id="${item.id}" data-subid="${escapeHtml(String(s.raw.id))}" title="Quitar servicio adicional" style="background:none;border:none;color:#DC2626;cursor:pointer;font-weight:800;padding:0 2px;line-height:1;">✖</button>
+                    </span>
+                </div>
+            `).join('')}
+            <div style="display:flex;justify-content:flex-end;margin-top:2px;">
+                <span class="subtask-total-pill">Total OT: ${formatMoneyNIO(quant.grandTotal)}</span>
+            </div>
+        </div>
+    ` : '';
+
+    return `
+        <div>
             <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;">
-                <span style="font-weight: 500;">${safeAct}</span>
+                <span style="font-weight: ${priceInfo.price === 0 ? '500' : '400'};">${safeAct}</span>
                 <div style="display: flex; align-items: center; gap: 4px;">
-                    <span class="badge-zero-price btn-trigger-edit-act" data-id="${item.id}" title="${zeroTitle}">⚠️ C$0.00 (Sin Tarifa)</span>
-                    <button class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar actividad o proveedor">✏️</button>
+                    ${mainBadge}
+                    <button type="button" class="btn-subtask-add btn-trigger-subtasks" data-id="${item.id}" title="Agregar sub-tareas / servicios adicionales del contrato en esta OT">+ Sub-tarea${subCount > 0 ? ` (${subCount})` : ''}</button>
+                    <button type="button" class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar actividad o proveedor">✏️</button>
                 </div>
             </div>
-        `;
-    }
-    return `
-        <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-            <span>${safeAct}</span>
-            <div style="display: flex; align-items: center; gap: 4px;">
-                <span style="font-size: 0.75rem; color: #00A859; font-weight: 600; background: rgba(0, 168, 89, 0.08); padding: 1px 6px; border-radius: 6px;">C$ ${priceInfo.price.toLocaleString('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                <button class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar actividad o proveedor">✏️</button>
-            </div>
+            ${subPillsHTML}
         </div>
     `;
 }
@@ -1562,6 +1632,25 @@ function renderTable() {
             if (btnProv) {
                 const id = parseInt(btnProv.getAttribute('data-id'), 10);
                 if (!isNaN(id)) openEditActivityModal(id, true);
+                return;
+            }
+            const btnSub = e.target.closest('.btn-trigger-subtasks');
+            if (btnSub) {
+                const id = parseInt(btnSub.getAttribute('data-id'), 10);
+                if (!isNaN(id)) openSubtasksModal(id);
+                return;
+            }
+            const btnDelSub = e.target.closest('.btn-remove-subtask-inline');
+            if (btnDelSub) {
+                const id = parseInt(btnDelSub.getAttribute('data-id'), 10);
+                const subId = btnDelSub.getAttribute('data-subid');
+                const item = currentOTData.find(d => d.id === id);
+                if (item && Array.isArray(item.subActividades)) {
+                    item.subActividades = item.subActividades.filter(s => String(s.id) !== String(subId));
+                    updateOTRowCellsInPlace(item, btnDelSub.closest('tr'));
+                    calculateAndRenderSummary();
+                    debouncedSaveWorkspaceState();
+                }
                 return;
             }
             const btn = e.target.closest('.btn-trigger-edit-act');
@@ -2041,15 +2130,15 @@ function calculateAndRenderSummary() {
 
             const otItems = currentOTData.filter(d => d.semana === w && areProviderNamesEqual(d.proveedor, provName));
             otItems.forEach(item => {
-                const providerPrices = tablaOferta[provName] || tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
-                const { price, mappedName } = findProviderPrice(item.actividad, providerPrices);
+                const quant = getOTQuantification(item, provName);
                 week.hasData = true;
-                if (!week.data[mappedName]) {
-                    week.data[mappedName] = { cantidad: 0, precioUnitario: price, total: 0 };
-                }
-                week.data[mappedName].cantidad += 1;
-                week.data[mappedName].total += price;
-                week.total += price;
+                accumulateConsolidatedRow(week.data, quant.mainInfo.mappedName, 1, quant.mainInfo.price);
+                week.total += quant.mainInfo.price;
+
+                quant.resolvedSubs.forEach(sub => {
+                    accumulateConsolidatedRow(week.data, sub.mappedName, sub.qty, sub.unitPrice);
+                    week.total += sub.subtotal;
+                });
             });
 
             const weekExtras = getProviderWeekExtrasList(provName, w, selectedMonth);
@@ -2728,12 +2817,24 @@ function handlePDFGeneration(e) {
     doc.setFont("helvetica", "bold");
     doc.text(`Detalle de Actividades - Semana ${targetWeek} (${targetProvider})`, 40, 130);
     
-    const detailData = validatedActivities.map(item => [
-        item.orden,
-        item.fecha,
-        item.actividad,
-        `Semana ${item.semana}`
-    ]);
+    const detailData = [];
+    validatedActivities.forEach(item => {
+        detailData.push([
+            item.orden,
+            item.fecha,
+            item.actividad,
+            `Semana ${item.semana}`
+        ]);
+        const quant = getOTQuantification(item, targetProvider);
+        quant.resolvedSubs.forEach(sub => {
+            detailData.push([
+                `  ↳ ${item.orden} (Adic.)`,
+                item.fecha,
+                `+ ${sub.qty}x ${sub.label} (${formatMoneyNIO(sub.unitPrice)})`,
+                `Semana ${item.semana}`
+            ]);
+        });
+    });
     
     // Agregamos los extras al detalle también
     let totalExtras = 0;
@@ -2763,19 +2864,14 @@ function handlePDFGeneration(e) {
     let grandTotal = 0;
     
     validatedActivities.forEach(item => {
-        const providerPrices = tablaOferta[targetProvider] || tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
-        const { price, mappedName } = findProviderPrice(item.actividad, providerPrices);
-        
-        if (!consolidatedData[mappedName]) {
-            consolidatedData[mappedName] = {
-                cantidad: 0,
-                precioUnitario: price,
-                total: 0
-            };
-        }
-        consolidatedData[mappedName].cantidad += 1;
-        consolidatedData[mappedName].total += price;
-        grandTotal += price;
+        const quant = getOTQuantification(item, targetProvider);
+        accumulateConsolidatedRow(consolidatedData, quant.mainInfo.mappedName, 1, quant.mainInfo.price);
+        grandTotal += quant.mainInfo.price;
+
+        quant.resolvedSubs.forEach(sub => {
+            accumulateConsolidatedRow(consolidatedData, sub.mappedName, sub.qty, sub.unitPrice);
+            grandTotal += sub.subtotal;
+        });
     });
     
     // Agrupamos los extras directamente en el Consolidado para que se fusionen con las regulares
@@ -3208,6 +3304,234 @@ document.getElementById('save-edit-activity')?.addEventListener('click', () => {
     } else {
         alert(`¡OT ${item.orden} actualizada (${item.proveedor})!\nNota: Aún no se encontró una tarifa exacta para "${newActivity}" en la oferta de ${item.proveedor}.`);
     }
+});
+
+// ==========================================================================
+// CONTROLADOR DE SUB-TAREAS / SERVICIOS ADICIONALES EN OT
+// ==========================================================================
+let activeSubtaskOtId = null;
+
+function openSubtasksModal(otId) {
+    const item = currentOTData.find(d => d.id === otId);
+    if (!item) return;
+
+    activeSubtaskOtId = otId;
+    const modal = document.getElementById('subtasks-modal-overlay');
+    const offerSelect = document.getElementById('subtask-offer-select');
+    const customRow = document.getElementById('subtask-custom-row');
+    const customInput = document.getElementById('subtask-custom-text');
+    const qtyInput = document.getElementById('subtask-qty');
+    const priceInput = document.getElementById('subtask-unit-price');
+
+    const provPrices = getProviderPricesMap(item.proveedor);
+    const contractKeys = provPrices ? Object.keys(provPrices).sort((a, b) => a.localeCompare(b)) : [];
+
+    if (offerSelect) {
+        let optsHTML = contractKeys.map(k => {
+            const p = Number(provPrices[k]) || 0;
+            return `<option value="${escapeHtml(k)}">${escapeHtml(k)} — ${formatMoneyNIO(p)}</option>`;
+        }).join('');
+        optsHTML += `<option value="__CUSTOM__">✏️ Otro / Servicio Personalizado...</option>`;
+        offerSelect.innerHTML = optsHTML;
+
+        if (contractKeys.length > 0) {
+            offerSelect.value = contractKeys[0];
+            if (customRow) customRow.classList.add('hidden');
+            if (priceInput) priceInput.value = (Number(provPrices[contractKeys[0]]) || 0).toFixed(2);
+        } else {
+            offerSelect.value = '__CUSTOM__';
+            if (customRow) customRow.classList.remove('hidden');
+            if (priceInput) priceInput.value = '';
+        }
+    }
+    if (customInput) customInput.value = '';
+    if (qtyInput) qtyInput.value = '1';
+
+    renderSubtasksModalContent();
+    if (modal) modal.classList.remove('hidden');
+}
+
+function renderSubtasksModalContent() {
+    if (activeSubtaskOtId === null) return;
+    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    if (!item) return;
+
+    const quant = getOTQuantification(item);
+    const summaryEl = document.getElementById('subtasks-ot-summary');
+    const listEl = document.getElementById('subtasks-list-container');
+    const totalEl = document.getElementById('subtasks-ot-grand-total');
+
+    if (summaryEl) {
+        const unassignedWarn = isUnassignedProvider(item.proveedor)
+            ? `<div style="margin-top:4px;color:#B45309;font-size:0.78rem;font-weight:600;">⚠️ OT sin proveedor asignado: el catálogo contractual está vacío hasta asignar un proveedor en la tabla.</div>`
+            : '';
+        summaryEl.innerHTML = `
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span><strong>OT:</strong> ${escapeHtml(item.orden)} &nbsp;|&nbsp; <strong>Proveedor:</strong> ${escapeHtml(item.proveedor)}</span>
+                <span style="font-weight:700;color:var(--primary);">Principal: ${formatMoneyNIO(quant.mainInfo.price)}</span>
+            </div>
+            <div style="margin-top:4px;color:var(--text-main);"><strong>Actividad Principal:</strong> ${escapeHtml(item.actividad)}</div>
+            ${unassignedWarn}
+        `;
+    }
+
+    if (listEl) {
+        if (quant.resolvedSubs.length === 0) {
+            listEl.innerHTML = `<div style="padding:1rem;text-align:center;color:var(--text-muted);font-size:0.84rem;">No se han agregado servicios adicionales a esta OT todavía.</div>`;
+        } else {
+            listEl.innerHTML = quant.resolvedSubs.map(sub => {
+                const subId = escapeHtml(String(sub.raw.id));
+                const sourceTag = sub.raw.isCustomPrice
+                    ? `<span style="font-size:0.7rem;background:rgba(245,158,11,0.14);color:#B45309;padding:1px 6px;border-radius:4px;font-weight:600;">Manual</span>`
+                    : `<span style="font-size:0.7rem;background:rgba(0,168,89,0.12);color:#065F46;padding:1px 6px;border-radius:4px;font-weight:600;">Contrato</span>`;
+                return `
+                    <div class="subtask-modal-row">
+                        <div style="flex:1;min-width:160px;">
+                            <div style="font-weight:600;font-size:0.84rem;color:var(--text-main);">${escapeHtml(sub.label)}</div>
+                            <div style="display:flex;align-items:center;gap:6px;margin-top:2px;font-size:0.76rem;color:var(--text-muted);">
+                                ${sourceTag}
+                                <span>Unit: ${formatMoneyNIO(sub.unitPrice)}</span>
+                            </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                            <label style="font-size:0.75rem;color:var(--text-muted);">Cant:</label>
+                            <input type="number" class="custom-input subtask-qty-input" data-subid="${subId}" value="${sub.qty}" min="1" step="1" style="width:62px;padding:0.25rem 0.4rem;font-size:0.82rem;text-align:center;">
+                            <strong style="min-width:86px;text-align:right;font-size:0.86rem;color:var(--primary);">${formatMoneyNIO(sub.subtotal)}</strong>
+                            <button type="button" class="btn-modal-del-subtask" data-subid="${subId}" title="Eliminar sub-tarea" style="background:rgba(220,38,38,0.08);border:1px solid rgba(220,38,38,0.25);color:#DC2626;border-radius:6px;padding:3px 7px;cursor:pointer;font-weight:700;">🗑️</button>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+    }
+
+    if (totalEl) {
+        totalEl.textContent = formatMoneyNIO(quant.grandTotal);
+    }
+}
+
+function syncSubtasksUIAfterChange(otId) {
+    renderSubtasksModalContent();
+    const item = currentOTData.find(d => d.id === otId);
+    const rowEl = tableBody?.querySelector(`button.btn-trigger-subtasks[data-id="${otId}"]`)?.closest('tr');
+    if (item && rowEl) {
+        updateOTRowCellsInPlace(item, rowEl);
+    } else {
+        renderTable();
+    }
+    calculateAndRenderSummary();
+    debouncedSaveWorkspaceState();
+}
+
+document.getElementById('subtask-offer-select')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    const customRow = document.getElementById('subtask-custom-row');
+    const customInput = document.getElementById('subtask-custom-text');
+    const priceInput = document.getElementById('subtask-unit-price');
+    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    const provPrices = item ? getProviderPricesMap(item.proveedor) : null;
+
+    if (val === '__CUSTOM__') {
+        customRow?.classList.remove('hidden');
+        if (priceInput) priceInput.value = '';
+        customInput?.focus();
+    } else {
+        customRow?.classList.add('hidden');
+        const contractPrice = provPrices && provPrices[val] !== undefined ? Number(provPrices[val]) : 0;
+        if (priceInput) priceInput.value = contractPrice.toFixed(2);
+    }
+});
+
+document.getElementById('btn-add-subtask')?.addEventListener('click', () => {
+    if (activeSubtaskOtId === null) return;
+    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    if (!item) return;
+
+    const offerSelect = document.getElementById('subtask-offer-select');
+    const customInput = document.getElementById('subtask-custom-text');
+    const qtyInput = document.getElementById('subtask-qty');
+    const priceInput = document.getElementById('subtask-unit-price');
+
+    const offerVal = offerSelect?.value || '__CUSTOM__';
+    const qty = Math.max(1, parseInt(qtyInput?.value, 10) || 1);
+    const unitPrice = parseFloat(priceInput?.value);
+
+    let label = offerVal;
+    let isCustomPrice = false;
+    let offerKey = offerVal;
+    let resolvedUnitPrice = 0;
+
+    if (offerVal === '__CUSTOM__') {
+        label = (customInput?.value || '').trim().toUpperCase();
+        if (!label) {
+            alert('Por favor escribe la descripción del servicio adicional.');
+            customInput?.focus();
+            return;
+        }
+        if (isNaN(unitPrice) || unitPrice < 0) {
+            alert('Por favor ingresa una tarifa unitaria válida (0 o mayor).');
+            priceInput?.focus();
+            return;
+        }
+        isCustomPrice = true;
+        offerKey = '';
+        resolvedUnitPrice = unitPrice;
+    } else {
+        const provPrices = getProviderPricesMap(item.proveedor);
+        const contractPrice = provPrices && provPrices[offerVal] !== undefined ? Number(provPrices[offerVal]) : 0;
+        resolvedUnitPrice = (!isNaN(unitPrice) && unitPrice >= 0) ? unitPrice : contractPrice;
+        isCustomPrice = Math.abs(resolvedUnitPrice - contractPrice) > 0.01;
+    }
+
+    if (!Array.isArray(item.subActividades)) item.subActividades = [];
+    item.subActividades.push({
+        id: `${Date.now()}_${Math.floor(Math.random() * 10000)}`,
+        offerKey,
+        actividad: label,
+        cantidad: qty,
+        precioUnitario: resolvedUnitPrice,
+        isCustomPrice
+    });
+    if (offerVal === '__CUSTOM__') {
+        if (customInput) customInput.value = '';
+        if (priceInput) priceInput.value = '';
+    }
+    if (qtyInput) qtyInput.value = '1';
+    syncSubtasksUIAfterChange(item.id);
+});
+
+document.getElementById('subtasks-list-container')?.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('.btn-modal-del-subtask');
+    if (!delBtn || activeSubtaskOtId === null) return;
+    const subId = delBtn.getAttribute('data-subid');
+    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    if (!item || !Array.isArray(item.subActividades)) return;
+
+    item.subActividades = item.subActividades.filter(s => String(s.id) !== String(subId));
+    syncSubtasksUIAfterChange(item.id);
+});
+
+document.getElementById('subtasks-list-container')?.addEventListener('change', (e) => {
+    const qtyEl = e.target.closest('.subtask-qty-input');
+    if (!qtyEl || activeSubtaskOtId === null) return;
+    const subId = qtyEl.getAttribute('data-subid');
+    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    if (!item || !Array.isArray(item.subActividades)) return;
+
+    const sub = item.subActividades.find(s => String(s.id) === String(subId));
+    if (!sub) return;
+    sub.cantidad = Math.max(1, parseInt(qtyEl.value, 10) || 1);
+    syncSubtasksUIAfterChange(item.id);
+});
+
+function closeSubtasksModal() {
+    document.getElementById('subtasks-modal-overlay')?.classList.add('hidden');
+    activeSubtaskOtId = null;
+}
+document.getElementById('close-subtasks-modal')?.addEventListener('click', closeSubtasksModal);
+document.getElementById('done-subtasks-modal')?.addEventListener('click', closeSubtasksModal);
+document.getElementById('subtasks-modal-overlay')?.addEventListener('click', (e) => {
+    if (e.target && e.target.id === 'subtasks-modal-overlay') closeSubtasksModal();
 });
 
 /* ==========================================================================
