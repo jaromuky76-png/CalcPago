@@ -61,6 +61,31 @@ function normalizeProviderName(name) {
     return name.trim();
 }
 
+function isUnassignedProvider(provName) {
+    if (!provName) return true;
+    const upper = provName.toString().trim().toUpperCase();
+    return upper === '' || upper === 'AUN NO ASIGNADO' || upper === 'AÚN NO ASIGNADO' || upper === 'NO ASIGNADO' || upper === 'SIN ASIGNAR' || upper === 'PENDIENTE' || upper === '0' || upper === 'N/A';
+}
+
+function getCanonicalProviderOptions() {
+    const providerSet = new Set();
+    (proveedoresRegistrados || []).forEach(p => {
+        if (!p) return;
+        const rawNom = (p.nombre_comercial || p.nombre || '').trim();
+        const nom = normalizeProviderName(rawNom);
+        if (!nom || isUnassignedProvider(nom)) return;
+        if (p.estado === 'DESVINCULADO' || (typeof isProviderDeleted === 'function' && isProviderDeleted(nom))) return;
+        providerSet.add(nom);
+    });
+    Object.keys(tablaOferta || {}).forEach(p => {
+        const nom = normalizeProviderName(p);
+        if (!nom || isUnassignedProvider(nom)) return;
+        if (typeof isProviderDeleted === 'function' && isProviderDeleted(nom)) return;
+        providerSet.add(nom);
+    });
+    return Array.from(providerSet).sort((a, b) => a.localeCompare(b));
+}
+
 // Comparación estricta y por alias comerciales de proveedores
 function areProviderNamesEqual(name1, name2) {
     if (!name1 || !name2) return false;
@@ -1030,6 +1055,33 @@ async function handleOTUpload(fileOrFiles) {
                     continue;
                 }
 
+                // Preservar asignaciones manuales previas si el archivo re-subido sigue diciendo 'AUN NO ASIGNADO'
+                const manualOverridesByOrder = new Map();
+                currentOTData.forEach(prev => {
+                    if (prev.proveedorManual && !isUnassignedProvider(prev.proveedor)) {
+                        const sameScope = (fileMonth !== 'NO DEFINIDO') ? (prev.mes === fileMonth) : (prev.fileName === file.name);
+                        if (sameScope && prev.orden) {
+                            manualOverridesByOrder.set(prev.orden, {
+                                proveedor: prev.proveedor,
+                                semana: prev.semana,
+                                actividad: prev.actividad
+                            });
+                        }
+                    }
+                });
+                if (manualOverridesByOrder.size > 0) {
+                    extracted.forEach(item => {
+                        if (isUnassignedProvider(item.proveedor) && manualOverridesByOrder.has(item.orden)) {
+                            const ov = manualOverridesByOrder.get(item.orden);
+                            item.originalProveedor = item.proveedor;
+                            item.proveedor = ov.proveedor;
+                            item.proveedorManual = true;
+                            if (ov.semana) item.semana = ov.semana;
+                            if (ov.actividad) item.actividad = ov.actividad;
+                        }
+                    });
+                }
+
                 // Reemplazo de registros anteriores del mismo mes o archivo
                 const beforeCount = currentOTData.length;
                 if (fileMonth !== 'NO DEFINIDO') {
@@ -1066,6 +1118,7 @@ async function handleOTUpload(fileOrFiles) {
         currentOTData.sort((a, b) => a.fechaObj - b.fechaObj);
 
         updateMonthFilter();
+        updateInitialProviderSelect();
 
         const initialProviderSelect = document.getElementById('initial-provider-select');
         selectedProvider = initialProviderSelect?.value || 'ALL';
@@ -1141,7 +1194,11 @@ function updateInitialProviderSelect() {
     const select = document.getElementById('initial-provider-select');
     if (!select) return;
     const currentVal = select.value;
-    select.innerHTML = '<option value="">-- Seleccionar Proveedor --</option><option value="ALL">👥 Todos los Proveedores (Vista Conjunta)</option>';
+    const unassignedCount = (currentOTData || []).filter(d => isUnassignedProvider(d.proveedor)).length;
+    const unassignedOption = unassignedCount > 0
+        ? `<option value="__UNASSIGNED__">⚠️ Sin Proveedor Asignado (${unassignedCount})</option>`
+        : '';
+    select.innerHTML = `<option value="">-- Seleccionar Proveedor --</option><option value="ALL">👥 Todos los Proveedores (Vista Conjunta)</option>${unassignedOption}`;
 
     // Unir nombres de tablaOferta y proveedoresRegistrados
     const providerMap = new Map();
@@ -1150,7 +1207,7 @@ function updateInitialProviderSelect() {
     (proveedoresRegistrados || []).forEach(p => {
         const rawNom = (p.nombre_comercial || p.nombre || '').trim();
         const nom = normalizeProviderName(rawNom);
-        if (nom) {
+        if (nom && !isUnassignedProvider(nom)) {
             const key = nom.toUpperCase();
             const acts = (p.tarifas && p.tarifas.length) || (tablaOferta[nom] ? Object.keys(tablaOferta[nom]).length : (tablaOferta[rawNom] ? Object.keys(tablaOferta[rawNom]).length : 0));
             if (!providerMap.has(key)) {
@@ -1165,7 +1222,7 @@ function updateInitialProviderSelect() {
     // 2. Agregar desde tablaOferta
     Object.keys(tablaOferta).forEach(p => {
         const nom = normalizeProviderName(p);
-        if (!nom) return;
+        if (!nom || isUnassignedProvider(nom)) return;
         const key = nom.toUpperCase();
         const acts = Object.keys(tablaOferta[p]).length;
         if (!providerMap.has(key)) {
@@ -1185,16 +1242,27 @@ function updateInitialProviderSelect() {
         select.appendChild(opt);
     });
 
-    const normCurrentVal = currentVal ? normalizeProviderName(currentVal) : '';
-    const targetSelectVal = normCurrentVal || (selectedProvider && selectedProvider !== 'ALL' ? normalizeProviderName(selectedProvider) : '');
-    if (targetSelectVal && (tablaOferta[targetSelectVal] || providerMap.has(targetSelectVal.toUpperCase()))) {
-        select.value = targetSelectVal;
+    if (currentVal === 'ALL' || (currentVal === '__UNASSIGNED__' && unassignedCount > 0)) {
+        select.value = currentVal;
+    } else if (!currentVal && selectedProvider === '__UNASSIGNED__' && unassignedCount > 0) {
+        select.value = '__UNASSIGNED__';
+    } else {
+        const normCurrentVal = currentVal ? normalizeProviderName(currentVal) : '';
+        const targetSelectVal = normCurrentVal || (selectedProvider && selectedProvider !== 'ALL' && selectedProvider !== '__UNASSIGNED__' ? normalizeProviderName(selectedProvider) : '');
+        if (targetSelectVal && (tablaOferta[targetSelectVal] || providerMap.has(targetSelectVal.toUpperCase()))) {
+            select.value = targetSelectVal;
+        }
     }
 }
 
 // Update initial provider select change listener to update table
 document.getElementById('initial-provider-select')?.addEventListener('change', (e) => {
-    selectedProvider = e.target.value ? normalizeProviderName(e.target.value) : '';
+    const val = e.target.value;
+    if (!val || val === 'ALL' || val === '__UNASSIGNED__') {
+        selectedProvider = val;
+    } else {
+        selectedProvider = normalizeProviderName(val);
+    }
     clearPriceSearchCache();
     renderTable();
     calculateAndRenderSummary();
@@ -1232,7 +1300,7 @@ function updateProviderPricesTable() {
     
     tableBody.innerHTML = '';
     
-    if (!selectedProvider || selectedProvider === 'ALL') {
+    if (!selectedProvider || selectedProvider === 'ALL' || selectedProvider === '__UNASSIGNED__') {
         tableBody.innerHTML = '<tr><td colspan="2" style="text-align:center; color:var(--text-muted); padding: 1.2rem;">Seleccione un proveedor arriba para ver sus precios e información pactada.</td></tr>';
         if (detailsCard) detailsCard.style.display = 'none';
         if (badgeStatus) badgeStatus.style.display = 'none';
@@ -1333,6 +1401,92 @@ function debouncedSaveWorkspaceState() {
     }, 350);
 }
 
+function buildActivityCellHTML(item) {
+    const provPrices = tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
+    const priceInfo = findProviderPrice(item.actividad, provPrices);
+    const safeAct = escapeHtml(item.actividad);
+
+    if (priceInfo.price === 0) {
+        const zeroTitle = isUnassignedProvider(item.proveedor)
+            ? '⚠️ Orden sin proveedor asignado. Elige quién la ejecutó en la columna Asignado A o haz clic aquí.'
+            : '⚠️ C$0.00: No se encontró tarifa en la oferta. Haz clic para asociar o corregir la descripción.';
+        return `
+            <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;">
+                <span style="font-weight: 500;">${safeAct}</span>
+                <div style="display: flex; align-items: center; gap: 4px;">
+                    <span class="badge-zero-price btn-trigger-edit-act" data-id="${item.id}" title="${zeroTitle}">⚠️ C$0.00 (Sin Tarifa)</span>
+                    <button class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar actividad o proveedor">✏️</button>
+                </div>
+            </div>
+        `;
+    }
+    return `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
+            <span>${safeAct}</span>
+            <div style="display: flex; align-items: center; gap: 4px;">
+                <span style="font-size: 0.75rem; color: #00A859; font-weight: 600; background: rgba(0, 168, 89, 0.08); padding: 1px 6px; border-radius: 6px;">C$ ${priceInfo.price.toLocaleString('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
+                <button class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar actividad o proveedor">✏️</button>
+            </div>
+        </div>
+    `;
+}
+
+function buildAssignedCellHTML(item, providerOptions = getCanonicalProviderOptions()) {
+    if (isUnassignedProvider(item.proveedor)) {
+        const optsHTML = providerOptions.map(p => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
+        return `
+            <select class="inline-assign-provider" data-id="${item.id}" title="Asignar proveedor que ejecutó esta OT">
+                <option value="">⚠️ ${escapeHtml(item.proveedor || 'Sin Asignar')} — Asignar...</option>
+                ${optsHTML}
+            </select>
+        `;
+    }
+    const manualBadge = item.proveedorManual
+        ? `<span class="badge-manual-prov" title="Asignado manualmente (antes: ${escapeHtml(item.originalProveedor || 'No asignado')})">✓ Manual</span>`
+        : '';
+    return `
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;">
+            <span>${escapeHtml(item.proveedor)}</span>
+            <div style="display: flex; align-items: center; gap: 4px;">
+                ${manualBadge}
+                <button class="btn-edit-act btn-trigger-edit-prov" data-id="${item.id}" title="Cambiar proveedor que ejecutó esta OT">✏️</button>
+            </div>
+        </div>
+    `;
+}
+
+function updateOTRowCellsInPlace(item, rowEl) {
+    if (!item || !rowEl) return;
+    rowEl.classList.toggle('row-unassigned', isUnassignedProvider(item.proveedor));
+    if (rowEl.cells && rowEl.cells.length >= 4) {
+        rowEl.cells[2].innerHTML = buildActivityCellHTML(item);
+        rowEl.cells[3].innerHTML = buildAssignedCellHTML(item);
+    }
+}
+
+function handleInlineProviderAssign(e) {
+    const sel = e.target;
+    const id = parseInt(sel.getAttribute('data-id'), 10);
+    const chosenProvider = sel.value ? normalizeProviderName(sel.value) : '';
+    if (isNaN(id) || !chosenProvider) return;
+
+    const item = currentOTData.find(d => d.id === id);
+    if (!item) return;
+
+    if (!item.originalProveedor) {
+        item.originalProveedor = item.proveedor;
+    }
+    item.proveedor = chosenProvider;
+    item.proveedorManual = true;
+
+    const rowEl = document.getElementById(`ot-row-${item.id}`) || sel.closest('tr');
+    updateOTRowCellsInPlace(item, rowEl);
+
+    updateInitialProviderSelect();
+    calculateAndRenderSummary();
+    debouncedSaveWorkspaceState();
+}
+
 function renderTable() {
     const tableBody = document.getElementById('table-body');
     if (!tableBody) return;
@@ -1350,6 +1504,9 @@ function renderTable() {
         if (searchTerm !== '') {
             return d.orden.toLowerCase().includes(searchTerm);
         }
+        if (selectedProvider === '__UNASSIGNED__') {
+            return isUnassignedProvider(d.proveedor);
+        }
         return selectedProvider === 'ALL' || areProviderNamesEqual(d.proveedor, selectedProvider);
     });
 
@@ -1361,42 +1518,23 @@ function renderTable() {
     // Ordenar OTs por número de orden de menor a mayor
     filteredData.sort((a, b) => a.orden.localeCompare(b.orden, undefined, { numeric: true, sensitivity: 'base' }));
 
+    const providerOptions = getCanonicalProviderOptions();
+
     // Construcción en bloque para máximo rendimiento en el navegador (evita miles de reflujos del DOM)
     const rowsHtml = filteredData.map(item => {
-        const provPrices = tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
-        const priceInfo = findProviderPrice(item.actividad, provPrices);
-        let activityHTML = '';
-
-        if (priceInfo.price === 0) {
-            activityHTML = `
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px; flex-wrap: wrap;">
-                    <span style="font-weight: 500;">${item.actividad}</span>
-                    <div style="display: flex; align-items: center; gap: 4px;">
-                        <span class="badge-zero-price btn-trigger-edit-act" data-id="${item.id}" title="⚠️ C$0.00: No se encontró tarifa en la oferta. Haz clic para asociar o corregir la descripción.">⚠️ C$0.00 (Sin Tarifa)</span>
-                        <button class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar o asociar descripción">✏️</button>
-                    </div>
-                </div>
-            `;
-        } else {
-            activityHTML = `
-                <div style="display: flex; align-items: center; justify-content: space-between; gap: 4px;">
-                    <span>${item.actividad}</span>
-                    <div style="display: flex; align-items: center; gap: 4px;">
-                        <span style="font-size: 0.75rem; color: #00A859; font-weight: 600; background: rgba(0, 168, 89, 0.08); padding: 1px 6px; border-radius: 6px;">C$ ${priceInfo.price.toLocaleString('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span>
-                        <button class="btn-edit-act btn-trigger-edit-act" data-id="${item.id}" title="Editar o corregir descripción">✏️</button>
-                    </div>
-                </div>
-            `;
-        }
-
-        const rowClasses = item.semana ? `row-sem${item.semana} row-validated` : '';
+        const activityHTML = buildActivityCellHTML(item);
+        const assignedHTML = buildAssignedCellHTML(item, providerOptions);
+        const rowClasses = [
+            item.semana ? `row-sem${item.semana} row-validated` : '',
+            isUnassignedProvider(item.proveedor) ? 'row-unassigned' : ''
+        ].filter(Boolean).join(' ');
 
         return `
             <tr id="ot-row-${item.id}" class="${rowClasses}">
-                <td>${item.orden}</td>
-                <td>${item.fecha}</td>
+                <td>${escapeHtml(item.orden)}</td>
+                <td>${escapeHtml(item.fecha)}</td>
                 <td>${activityHTML}</td>
-                <td>${item.proveedor}</td>
+                <td>${assignedHTML}</td>
                 <td><input type="checkbox" class="week-checkbox" data-id="${item.id}" data-sem="1" ${item.semana === 1 ? 'checked' : ''}></td>
                 <td><input type="checkbox" class="week-checkbox" data-id="${item.id}" data-sem="2" ${item.semana === 2 ? 'checked' : ''}></td>
                 <td><input type="checkbox" class="week-checkbox" data-id="${item.id}" data-sem="3" ${item.semana === 3 ? 'checked' : ''}></td>
@@ -1414,14 +1552,22 @@ function renderTable() {
         tableBody.addEventListener('change', (e) => {
             if (e.target && e.target.classList.contains('week-checkbox')) {
                 handleCheckboxChange(e);
+            } else if (e.target && e.target.classList.contains('inline-assign-provider')) {
+                handleInlineProviderAssign(e);
             }
         });
 
         tableBody.addEventListener('click', (e) => {
+            const btnProv = e.target.closest('.btn-trigger-edit-prov');
+            if (btnProv) {
+                const id = parseInt(btnProv.getAttribute('data-id'), 10);
+                if (!isNaN(id)) openEditActivityModal(id, true);
+                return;
+            }
             const btn = e.target.closest('.btn-trigger-edit-act');
             if (btn) {
                 const id = parseInt(btn.getAttribute('data-id'), 10);
-                if (!isNaN(id)) openEditActivityModal(id);
+                if (!isNaN(id)) openEditActivityModal(id, false);
             }
         });
     }
@@ -1435,6 +1581,32 @@ function handleCheckboxChange(e) {
 
     const item = currentOTData.find(d => d.id === id);
     if (!item) return;
+
+    if (isChecked && isUnassignedProvider(item.proveedor)) {
+        const activeProv = (selectedProvider && selectedProvider !== 'ALL' && selectedProvider !== '__UNASSIGNED__')
+            ? normalizeProviderName(selectedProvider)
+            : '';
+        if (activeProv) {
+            const assignAndValidate = confirm(`La OT ${item.orden} aparece como "${item.proveedor}".\n\n¿Deseas asignarla al proveedor "${activeProv}" y validarla en la Semana ${sem}?`);
+            if (!assignAndValidate) {
+                cb.checked = false;
+                return;
+            }
+            item.originalProveedor = item.originalProveedor || item.proveedor;
+            item.proveedor = activeProv;
+            item.proveedorManual = true;
+            const rowEl = document.getElementById(`ot-row-${item.id}`) || cb.closest('tr');
+            updateOTRowCellsInPlace(item, rowEl);
+            updateInitialProviderSelect();
+        } else {
+            alert(`La OT ${item.orden} está "${item.proveedor}".\nPor favor asigna primero el proveedor que la ejecutó en la columna "Asignado A" (o con ✏️) para incluirla en el consolidado.`);
+            cb.checked = false;
+            const rowEl = document.getElementById(`ot-row-${item.id}`) || cb.closest('tr');
+            rowEl?.querySelector('.inline-assign-provider')?.focus();
+            return;
+        }
+    }
+
     const itemProv = normalizeProviderName(item.proveedor) || selectedProvider;
 
     if (isChecked) {
@@ -1681,7 +1853,7 @@ function syncConsolidadoToolbarUI() {
     if (btnScopeAll && btnScopeCurrent) {
         btnScopeAll.classList.toggle('active', consolidadoScope === 'ALL');
         btnScopeCurrent.classList.toggle('active', consolidadoScope === 'CURRENT');
-        const activeLabel = (selectedProvider && selectedProvider !== 'ALL') ? `👤 Solo ${normalizeProviderName(selectedProvider)}` : '👤 Solo Proveedor Activo';
+        const activeLabel = (selectedProvider && selectedProvider !== 'ALL' && selectedProvider !== '__UNASSIGNED__') ? `👤 Solo ${normalizeProviderName(selectedProvider)}` : '👤 Solo Proveedor Activo';
         btnScopeCurrent.textContent = activeLabel;
     }
     if (btnGroupProv && btnGroupWeek) {
@@ -1841,7 +2013,7 @@ function calculateAndRenderSummary() {
 
     const selectedMonth = document.getElementById('month-filter')?.value || 'ALL';
     const allActiveProviders = collectActiveConsolidatedProviders(selectedMonth);
-    const normSelected = (selectedProvider && selectedProvider !== 'ALL') ? normalizeProviderName(selectedProvider) : '';
+    const normSelected = (selectedProvider && selectedProvider !== 'ALL' && selectedProvider !== '__UNASSIGNED__') ? normalizeProviderName(selectedProvider) : '';
 
     if (consolidadoFilterProvider !== 'ALL' && !allActiveProviders.includes(consolidadoFilterProvider)) {
         consolidadoFilterProvider = 'ALL';
@@ -2479,6 +2651,7 @@ document.getElementById('input-load-progress')?.addEventListener('change', (e) =
             }
 
             updateMonthFilter();
+            updateInitialProviderSelect();
             renderTable();
             calculateAndRenderSummary();
             updateProviderPricesTable();
@@ -2762,6 +2935,7 @@ document.getElementById('btn-clear-data')?.addEventListener('click', () => {
         resetOTDropZoneUI();
 
         // Limpiar inmediatamente tabla, consolidados y filtros en pantalla
+        updateInitialProviderSelect();
         renderTable();
         calculateAndRenderSummary();
         updateMonthFilter();
@@ -2910,13 +3084,33 @@ document.getElementById('btn-clear-validations')?.addEventListener('click', () =
 // -- Overlay/Modal de Edición y Homologación de Actividades --
 let currentEditingOTId = null;
 
-function openEditActivityModal(otId) {
+function populateEditOfferSelect(providerName, currentActText) {
+    const selectOffer = document.getElementById('edit-ot-select-offer');
+    if (!selectOffer) return;
+    selectOffer.innerHTML = '<option value="">-- Seleccionar de la oferta del proveedor --</option>';
+    const normProv = normalizeProviderName(providerName);
+    const provPrices = tablaOferta[providerName] || tablaOferta[normProv];
+    if (provPrices) {
+        Object.keys(provPrices).forEach(act => {
+            const opt = document.createElement('option');
+            opt.value = act;
+            opt.textContent = `${act} (C$${provPrices[act].toFixed(2)})`;
+            if (currentActText && act.toUpperCase() === currentActText.toUpperCase()) {
+                opt.selected = true;
+            }
+            selectOffer.appendChild(opt);
+        });
+    }
+}
+
+function openEditActivityModal(otId, focusProvider = false) {
     const item = currentOTData.find(d => d.id === otId);
     if (!item) return;
     currentEditingOTId = otId;
 
     const modal = document.getElementById('edit-activity-overlay');
     const orderInput = document.getElementById('edit-ot-order');
+    const providerSelect = document.getElementById('edit-ot-provider');
     const selectOffer = document.getElementById('edit-ot-select-offer');
     const textInput = document.getElementById('edit-ot-activity-text');
 
@@ -2925,20 +3119,39 @@ function openEditActivityModal(otId) {
     orderInput.value = item.orden;
     textInput.value = item.actividad;
 
-    // Poblar dropdown con actividades de la oferta del proveedor
-    selectOffer.innerHTML = '<option value="">-- Seleccionar de la oferta del proveedor --</option>';
-    const provPrices = tablaOferta[item.proveedor];
-    if (provPrices) {
-        Object.keys(provPrices).forEach(act => {
+    if (providerSelect) {
+        const canonicalOptions = getCanonicalProviderOptions();
+        providerSelect.innerHTML = '';
+        if (isUnassignedProvider(item.proveedor)) {
+            const unOpt = document.createElement('option');
+            unOpt.value = item.proveedor || '';
+            unOpt.textContent = `⚠️ ${item.proveedor || 'Sin Asignar'} (Selecciona el proveedor que ejecutó)`;
+            unOpt.selected = true;
+            providerSelect.appendChild(unOpt);
+        } else if (!canonicalOptions.some(p => areProviderNamesEqual(p, item.proveedor))) {
+            const curOpt = document.createElement('option');
+            curOpt.value = item.proveedor;
+            curOpt.textContent = item.proveedor;
+            curOpt.selected = true;
+            providerSelect.appendChild(curOpt);
+        }
+
+        canonicalOptions.forEach(p => {
             const opt = document.createElement('option');
-            opt.value = act;
-            opt.textContent = `${act} (C$${provPrices[act].toFixed(2)})`;
-            if (act.toUpperCase() === item.actividad.toUpperCase()) {
+            opt.value = p;
+            opt.textContent = p;
+            if (!isUnassignedProvider(item.proveedor) && areProviderNamesEqual(p, item.proveedor)) {
                 opt.selected = true;
             }
-            selectOffer.appendChild(opt);
+            providerSelect.appendChild(opt);
         });
+
+        providerSelect.onchange = (e) => {
+            populateEditOfferSelect(e.target.value, textInput.value);
+        };
     }
+
+    populateEditOfferSelect(providerSelect ? providerSelect.value : item.proveedor, item.actividad);
 
     selectOffer.onchange = (e) => {
         if (e.target.value) {
@@ -2947,6 +3160,9 @@ function openEditActivityModal(otId) {
     };
 
     modal.classList.remove('hidden');
+    if (focusProvider && providerSelect) {
+        setTimeout(() => providerSelect.focus(), 50);
+    }
 }
 
 document.getElementById('close-edit-activity')?.addEventListener('click', () => {
@@ -2964,19 +3180,33 @@ document.getElementById('save-edit-activity')?.addEventListener('click', () => {
         return;
     }
 
+    const providerSelect = document.getElementById('edit-ot-provider');
+    const chosenProvRaw = providerSelect ? providerSelect.value : item.proveedor;
+    const newProvider = isUnassignedProvider(chosenProvRaw) ? chosenProvRaw : normalizeProviderName(chosenProvRaw);
+
+    if (newProvider && !areProviderNamesEqual(newProvider, item.proveedor)) {
+        if (!item.originalProveedor) item.originalProveedor = item.proveedor;
+        item.proveedor = newProvider;
+        item.proveedorManual = true;
+    }
+
     item.actividad = newActivity;
     document.getElementById('edit-activity-overlay')?.classList.add('hidden');
 
+    updateInitialProviderSelect();
     renderTable();
     calculateAndRenderSummary();
     updateProviderPricesTable();
     saveWorkspaceState();
 
-    const priceInfo = findProviderPrice(newActivity, tablaOferta[item.proveedor]);
-    if (priceInfo.price > 0) {
-        alert(`¡Actividad actualizada a "${newActivity}"!\nAsociada con tarifa C$${priceInfo.price.toFixed(2)} (${priceInfo.mappedName}).`);
+    const provPrices = tablaOferta[item.proveedor] || tablaOferta[normalizeProviderName(item.proveedor)];
+    const priceInfo = findProviderPrice(newActivity, provPrices);
+    if (isUnassignedProvider(item.proveedor)) {
+        alert(`¡Actividad actualizada a "${newActivity}"!\nNota: Esta OT aún figura como "${item.proveedor}". Asígnale un proveedor para tomar su tarifa en el consolidado.`);
+    } else if (priceInfo.price > 0) {
+        alert(`¡OT ${item.orden} actualizada!\nProveedor: ${item.proveedor}\nActividad: "${newActivity}"\nTarifa asociada: C$${priceInfo.price.toFixed(2)} (${priceInfo.mappedName}).`);
     } else {
-        alert(`¡Actividad actualizada a "${newActivity}"!\nNota: Aún no se encontró una tarifa exacta en la oferta del proveedor (${item.proveedor}).`);
+        alert(`¡OT ${item.orden} actualizada (${item.proveedor})!\nNota: Aún no se encontró una tarifa exacta para "${newActivity}" en la oferta de ${item.proveedor}.`);
     }
 });
 
