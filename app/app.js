@@ -387,19 +387,100 @@ const manualActivityOverlay = document.getElementById('manual-activity-overlay')
 const closeManual = document.getElementById('close-manual');
 const saveManual = document.getElementById('save-manual');
 
+function populateManualActivitySelect(providerName) {
+    const actSelect = document.getElementById('manual-activity-select');
+    const customRow = document.getElementById('manual-activity-custom-row');
+    const customInput = document.getElementById('manual-activity');
+    const priceInput = document.getElementById('manual-unit-price');
+    const priceBadge = document.getElementById('manual-price-source-badge');
+    if (!actSelect) return;
+
+    const contractOpts = getProviderContractOptionsMap(providerName);
+    const keys = Object.keys(contractOpts).sort((a, b) => a.localeCompare(b));
+
+    let optsHTML = keys.map(k => {
+        const p = Number(contractOpts[k]) || 0;
+        return `<option value="${escapeHtml(k)}">${escapeHtml(k)} — ${formatMoneyNIO(p)}</option>`;
+    }).join('');
+    optsHTML += `<option value="__CUSTOM__">✏️ Otra / Ingresar manualmente...</option>`;
+    actSelect.innerHTML = optsHTML;
+
+    if (keys.length > 0) {
+        actSelect.value = keys[0];
+        customRow?.classList.add('hidden');
+        const p0 = Number(contractOpts[keys[0]]) || 0;
+        if (priceInput) priceInput.value = p0.toFixed(2);
+        if (priceBadge) {
+            priceBadge.textContent = '✓ Tarifa Contrato';
+            priceBadge.className = 'badge-tag badge-active';
+            priceBadge.style.margin = '0';
+            priceBadge.style.fontSize = '0.74rem';
+        }
+    } else {
+        actSelect.value = '__CUSTOM__';
+        customRow?.classList.remove('hidden');
+        if (priceInput) priceInput.value = '';
+        if (priceBadge) {
+            priceBadge.textContent = 'Manual';
+            priceBadge.className = 'badge-tag badge-draft';
+            priceBadge.style.margin = '0';
+            priceBadge.style.fontSize = '0.74rem';
+        }
+    }
+    if (customInput) customInput.value = '';
+}
+
 if (btnOpenManualOT && manualActivityOverlay) {
+    const manualProviderSelectEl = document.getElementById('manual-provider');
+    const manualActSelectEl = document.getElementById('manual-activity-select');
+
+    manualProviderSelectEl?.addEventListener('change', () => {
+        populateManualActivitySelect(manualProviderSelectEl.value);
+    });
+
+    manualActSelectEl?.addEventListener('change', () => {
+        const val = manualActSelectEl.value;
+        const customRow = document.getElementById('manual-activity-custom-row');
+        const customInput = document.getElementById('manual-activity');
+        const priceInput = document.getElementById('manual-unit-price');
+        const priceBadge = document.getElementById('manual-price-source-badge');
+        const contractOpts = getProviderContractOptionsMap(manualProviderSelectEl?.value || '');
+
+        if (val === '__CUSTOM__') {
+            customRow?.classList.remove('hidden');
+            if (priceInput) priceInput.value = '';
+            if (priceBadge) {
+                priceBadge.textContent = 'Manual';
+                priceBadge.className = 'badge-tag badge-draft';
+                priceBadge.style.margin = '0';
+                priceBadge.style.fontSize = '0.74rem';
+            }
+            customInput?.focus();
+        } else {
+            customRow?.classList.add('hidden');
+            const p = contractOpts[val] !== undefined ? Number(contractOpts[val]) : 0;
+            if (priceInput) priceInput.value = p.toFixed(2);
+            if (priceBadge) {
+                priceBadge.textContent = '✓ Tarifa Contrato';
+                priceBadge.className = 'badge-tag badge-active';
+                priceBadge.style.margin = '0';
+                priceBadge.style.fontSize = '0.74rem';
+            }
+        }
+    });
+
     btnOpenManualOT.addEventListener('click', () => {
         const manualProviderSelect = document.getElementById('manual-provider');
         const manualMonthSelect = document.getElementById('manual-month');
         const manualDateInput = document.getElementById('manual-date');
-        
+
         if (manualDateInput && !manualDateInput.value) {
             manualDateInput.value = new Date().toISOString().split('T')[0];
         }
 
         if (manualProviderSelect) {
             manualProviderSelect.innerHTML = '';
-            const providers = Object.keys(tablaOferta);
+            const providers = getCanonicalProviderOptions();
             if (providers.length === 0) {
                 manualProviderSelect.innerHTML = '<option value="">-- Sin Proveedores --</option>';
             } else {
@@ -407,12 +488,13 @@ if (btnOpenManualOT && manualActivityOverlay) {
                     const opt = document.createElement('option');
                     opt.value = p;
                     opt.textContent = p;
-                    if (selectedProvider !== 'ALL' && p === selectedProvider) {
+                    if (selectedProvider && selectedProvider !== 'ALL' && selectedProvider !== '__UNASSIGNED__' && areProviderNamesEqual(p, selectedProvider)) {
                         opt.selected = true;
                     }
                     manualProviderSelect.appendChild(opt);
                 });
             }
+            populateManualActivitySelect(manualProviderSelect.value);
         }
 
         if (manualMonthSelect) {
@@ -434,7 +516,11 @@ if (btnOpenManualOT && manualActivityOverlay) {
         const rawDate = document.getElementById('manual-date')?.value;
         const proveedor = document.getElementById('manual-provider')?.value;
         const mes = document.getElementById('manual-month')?.value;
-        const actividad = document.getElementById('manual-activity')?.value.trim();
+        const actSelectVal = document.getElementById('manual-activity-select')?.value || '__CUSTOM__';
+        const customAct = document.getElementById('manual-activity')?.value.trim() || '';
+        const unitPriceVal = parseFloat(document.getElementById('manual-unit-price')?.value);
+
+        const actividad = (actSelectVal === '__CUSTOM__') ? customAct : actSelectVal;
 
         if (!orden) {
             alert("Por favor ingrese el Número de Orden / OT.");
@@ -445,7 +531,7 @@ if (btnOpenManualOT && manualActivityOverlay) {
             return;
         }
         if (!actividad) {
-            alert("Por favor ingrese la Actividad.");
+            alert("Por favor seleccione o ingrese la Actividad.");
             return;
         }
 
@@ -461,6 +547,10 @@ if (btnOpenManualOT && manualActivityOverlay) {
             formattedDate = new Date().toLocaleDateString('es-NI');
         }
 
+        const contractOpts = getProviderContractOptionsMap(proveedor);
+        const contractPrice = contractOpts[actividad] !== undefined ? Number(contractOpts[actividad]) : null;
+        const isCustomRate = (!isNaN(unitPriceVal) && unitPriceVal > 0 && (contractPrice === null || Math.abs(unitPriceVal - contractPrice) > 0.01));
+
         const newOT = {
             id: 'manual_' + Date.now() + '_' + Math.random().toString(36).substr(2, 5),
             orden: orden,
@@ -471,13 +561,19 @@ if (btnOpenManualOT && manualActivityOverlay) {
             semana: null,
             isManual: true
         };
+        if (isCustomRate) {
+            newOT.tarifaManual = unitPriceVal;
+        }
 
         currentOTData.unshift(newOT);
         renderTable();
         calculateAndRenderSummary();
+        debouncedSaveWorkspaceState();
 
-        document.getElementById('manual-order').value = '';
-        document.getElementById('manual-activity').value = '';
+        const orderEl = document.getElementById('manual-order');
+        if (orderEl) orderEl.value = '';
+        const actEl = document.getElementById('manual-activity');
+        if (actEl) actEl.value = '';
         manualActivityOverlay.classList.add('hidden');
 
         alert(`¡OT ${orden} agregada con éxito! Aparece en la lista para que le selecciones la semana cuando desees.`);
@@ -565,27 +661,38 @@ btnSaveProvider.addEventListener('click', () => {
         alert("El nombre del proveedor es requerido.");
         return;
     }
-    
-    const newActivities = {};
+
+    const tList = [];
+    const existingRecord = getProviderRecordByName(currentEditingProvider || newName);
+    const prevTarifasByDesc = new Map();
+    if (existingRecord && Array.isArray(existingRecord.tarifas)) {
+        existingRecord.tarifas.forEach(t => {
+            if (t?.descripcion) prevTarifasByDesc.set(t.descripcion.trim().toUpperCase(), t.rms || '');
+        });
+    }
+
     const rows = activitiesList.querySelectorAll('.activity-row');
     rows.forEach(row => {
         const actName = row.querySelector('.act-name').value.trim();
         const actPrice = parseFloat(row.querySelector('.act-price').value) || 0;
         if (actName) {
-            newActivities[actName] = actPrice;
+            tList.push({
+                rms: prevTarifasByDesc.get(actName.toUpperCase()) || '',
+                descripcion: actName,
+                tarifa: actPrice
+            });
         }
     });
 
-    if (currentEditingProvider && currentEditingProvider !== newName) {
-        delete tablaOferta[currentEditingProvider]; // Renaming
+    if (currentEditingProvider && !areProviderNamesEqual(currentEditingProvider, newName)) {
+        delete tablaOferta[currentEditingProvider];
     }
-    
-    tablaOferta[newName] = newActivities;
-    saveAndRefresh();
+
+    const savedNormName = syncProviderContractTariffs(newName, tList, null, false);
     alert("Proveedor guardado exitosamente.");
-    
-    manageProviderSelect.value = newName;
-    currentEditingProvider = newName;
+
+    manageProviderSelect.value = savedNormName;
+    currentEditingProvider = savedNormName;
     btnDeleteProvider.classList.remove('hidden');
 });
 
@@ -1302,30 +1409,46 @@ function updateProviderPricesTable() {
     const tableBody = document.getElementById('provider-prices-body');
     const detailsCard = document.getElementById('provider-details-card');
     const badgeStatus = document.getElementById('provider-badge-status');
+    const btnEditContract = document.getElementById('btn-edit-contract-tariffs');
     if (!tableBody) return;
-    
+
     tableBody.innerHTML = '';
-    
+
     if (!selectedProvider || selectedProvider === 'ALL' || selectedProvider === '__UNASSIGNED__') {
         tableBody.innerHTML = '<tr><td colspan="2" style="text-align:center; color:var(--text-muted); padding: 1.2rem;">Seleccione un proveedor arriba para ver sus precios e información pactada.</td></tr>';
         if (detailsCard) detailsCard.style.display = 'none';
         if (badgeStatus) badgeStatus.style.display = 'none';
+        if (btnEditContract) btnEditContract.style.display = 'none';
         return;
     }
-    
-    // Buscar datos completos del proveedor en el directorio
-    const provRecord = (proveedoresRegistrados || []).find(p => 
-        normalizeProviderName(p.nombre_comercial || p.nombre || '').trim().toUpperCase() === normalizeProviderName(selectedProvider).trim().toUpperCase()
-    );
+
+    const provRecord = getProviderRecordByName(selectedProvider);
 
     // Si está en proveedoresRegistrados y tiene tarifas pero aún no en tablaOferta, sincronizarlo inmediatamente
-    if (provRecord && provRecord.tarifas && provRecord.tarifas.length > 0) {
-        if (!tablaOferta[selectedProvider]) tablaOferta[selectedProvider] = {};
+    if (provRecord && provRecord.tarifas && provRecord.tarifas.length > 0 && !tablaOferta[selectedProvider]) {
+        const newRates = {};
         provRecord.tarifas.forEach(t => {
             if (t && t.descripcion) {
-                tablaOferta[selectedProvider][t.descripcion.trim()] = parseFloat(t.tarifa) || 0;
+                newRates[t.descripcion.trim()] = parseFloat(t.tarifa) || 0;
             }
         });
+        tablaOferta[selectedProvider] = newRates;
+    }
+
+    if (btnEditContract) {
+        btnEditContract.style.display = 'inline-flex';
+        btnEditContract.onclick = () => {
+            const targetProvObj = provRecord || {
+                nombre_comercial: normalizeProviderName(selectedProvider),
+                tarifas: Object.keys(getProviderPricesMap(selectedProvider) || {}).map(k => ({
+                    rms: '',
+                    descripcion: k,
+                    tarifa: Number((getProviderPricesMap(selectedProvider) || {})[k]) || 0
+                })),
+                tarifa_combustible: getProviderFuelRate(selectedProvider)
+            };
+            openTarifasModal(targetProvObj);
+        };
     }
 
     // Renderizar Ficha Informativa del Proveedor
@@ -1367,8 +1490,7 @@ function updateProviderPricesTable() {
                 badgeStatus.style.display = 'inline-block';
             }
         } else {
-            // Proveedor tradicional de tabla de oferta
-            const actCount = tablaOferta[selectedProvider] ? Object.keys(tablaOferta[selectedProvider]).length : 0;
+            const actCount = Object.keys(getProviderContractOptionsMap(selectedProvider)).length;
             detailsCard.innerHTML = `
                 <div style="display: flex; justify-content: space-between; align-items: center;">
                     <strong style="color: var(--primary); font-size: 0.95rem;">${selectedProvider}</strong>
@@ -1380,20 +1502,20 @@ function updateProviderPricesTable() {
         }
     }
 
-    const normSelProv = normalizeProviderName(selectedProvider);
-    const activities = tablaOferta[selectedProvider] || tablaOferta[normSelProv] || {};
-    const keys = Object.keys(activities);
-    
+    const contractOpts = getProviderContractOptionsMap(selectedProvider);
+    const keys = Object.keys(contractOpts);
+
     if (keys.length === 0) {
         tableBody.innerHTML = '<tr><td colspan="2" style="text-align:center; color:var(--text-muted); padding: 1.2rem;">El proveedor no tiene actividades ni tarifas pactadas.</td></tr>';
         return;
     }
-    
+
     keys.forEach(act => {
+        const isFuel = act === FUEL_ACTIVITY_LABEL;
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td>${act}</td>
-            <td style="text-align:right; font-weight:600; color:var(--accent);">C$${activities[act].toFixed(2)}</td>
+            <td>${escapeHtml(act)}${isFuel ? ' <span style="font-size:0.7rem;color:#065F46;background:#D1FAE5;padding:1px 5px;border-radius:4px;font-weight:700;">⛽ /KM</span>' : ''}</td>
+            <td style="text-align:right; font-weight:600; color:var(--accent);">C$${(Number(contractOpts[act]) || 0).toFixed(2)}${isFuel ? '/km' : ''}</td>
         `;
         tableBody.appendChild(tr);
     });
@@ -1407,9 +1529,106 @@ function debouncedSaveWorkspaceState() {
     }, 350);
 }
 
+const FUEL_ACTIVITY_LABEL = 'TARIFA DE COMBUSTIBLE / TRANSPORTE POR KM';
+
+function getProviderRecordByName(providerName) {
+    if (!providerName || isUnassignedProvider(providerName) || !Array.isArray(proveedoresRegistrados)) return null;
+    const normTarget = normalizeProviderName(providerName).trim().toUpperCase();
+    return proveedoresRegistrados.find(p => {
+        const pName = normalizeProviderName(p?.nombre_comercial || p?.nombre || '').trim().toUpperCase();
+        return pName === normTarget || areProviderNamesEqual(p?.nombre_comercial || p?.nombre || '', providerName);
+    }) || null;
+}
+
+function getProviderFuelRate(providerName) {
+    const rec = getProviderRecordByName(providerName);
+    return rec ? (Number(rec.tarifa_combustible) || 0) : 0;
+}
+
 function getProviderPricesMap(providerName) {
     if (!providerName || !tablaOferta) return null;
     return tablaOferta[providerName] || tablaOferta[normalizeProviderName(providerName)] || null;
+}
+
+function getProviderContractOptionsMap(providerName) {
+    const base = getProviderPricesMap(providerName);
+    const cloned = base ? { ...base } : {};
+    const fuelRate = getProviderFuelRate(providerName);
+    if (fuelRate > 0) {
+        const hasTransportKey = Object.keys(cloned).some(k => {
+            const u = k.toUpperCase();
+            return u.includes('COMBUSTIBLE') || u.includes('TRANSPORTE');
+        });
+        if (!hasTransportKey) {
+            cloned[FUEL_ACTIVITY_LABEL] = fuelRate;
+        }
+    }
+    return cloned;
+}
+
+function syncProviderContractTariffs(rawProvName, tList, fuelRate = null, createIfMissing = false) {
+    const normName = normalizeProviderName(rawProvName || '');
+    if (!normName) return '';
+
+    const cleanOfferMap = {};
+    (tList || []).forEach(t => {
+        if (t && t.descripcion && t.descripcion.trim()) {
+            cleanOfferMap[t.descripcion.trim()] = parseFloat(t.tarifa) || 0;
+        }
+    });
+
+    tablaOferta[normName] = cleanOfferMap;
+    if (rawProvName && rawProvName.trim() !== normName) {
+        tablaOferta[rawProvName.trim()] = cleanOfferMap;
+    }
+    if (areProviderNamesEqual(normName, 'ENERGY')) {
+        tablaOferta['ENERGY SYSTEM'] = cleanOfferMap;
+        tablaOferta['ENERGY'] = cleanOfferMap;
+    }
+    if (areProviderNamesEqual(normName, 'GLOBAL')) {
+        tablaOferta['GLOBAL AIR'] = cleanOfferMap;
+        tablaOferta['GLOBAL'] = cleanOfferMap;
+    }
+
+    let provRecord = getProviderRecordByName(normName);
+    if (!provRecord && createIfMissing && Array.isArray(proveedoresRegistrados)) {
+        provRecord = {
+            id: 'prov_' + Date.now(),
+            nombre_comercial: normName,
+            nombre_representante: '',
+            estado: 'ACTIVO',
+            tarifa_combustible: fuelRate !== null ? (parseFloat(fuelRate) || 0) : 12.0,
+            tarifas: []
+        };
+        proveedoresRegistrados.push(provRecord);
+    }
+
+    if (provRecord) {
+        provRecord.tarifas = (tList || []).map(t => ({
+            rms: (t.rms || '').trim(),
+            descripcion: (t.descripcion || '').trim(),
+            tarifa: parseFloat(t.tarifa) || 0
+        })).filter(t => t.descripcion);
+
+        if (fuelRate !== null && !isNaN(parseFloat(fuelRate))) {
+            provRecord.tarifa_combustible = Math.max(0, parseFloat(fuelRate));
+        }
+        safeSaveProvidersLocally(proveedoresRegistrados);
+        try {
+            fetch('/api/save-provider', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(provRecord)
+            }).catch(() => {});
+        } catch (e) {}
+    }
+
+    clearPriceSearchCache();
+    saveAndRefresh();
+    updateProviderPricesTable();
+    renderTable();
+    debouncedSaveWorkspaceState();
+    return normName;
 }
 
 function resolveSubTaskInfo(sub, provPrices) {
@@ -1432,13 +1651,24 @@ function resolveSubTaskInfo(sub, provPrices) {
 function getOTQuantification(item, providerOverride = null) {
     const provName = providerOverride || item.proveedor;
     const provPrices = getProviderPricesMap(provName);
-    const mainInfo = findProviderPrice(item.actividad, provPrices);
+    const contractOpts = getProviderContractOptionsMap(provName);
+    let mainInfo = findProviderPrice(item.actividad, provPrices);
+    if (mainInfo.price === 0 && Object.keys(contractOpts).length > 0) {
+        const directContract = contractOpts[item.actividad];
+        if (directContract !== undefined) {
+            mainInfo = { price: Number(directContract) || 0, mappedName: item.actividad };
+        }
+    }
+    if (mainInfo.price === 0 && Number(item.tarifaManual) > 0) {
+        mainInfo = { price: Number(item.tarifaManual), mappedName: (item.actividad || 'ACTIVIDAD').toUpperCase() };
+    }
     const resolvedSubs = Array.isArray(item.subActividades)
-        ? item.subActividades.map(sub => ({ raw: sub, ...resolveSubTaskInfo(sub, provPrices) }))
+        ? item.subActividades.map(sub => ({ raw: sub, ...resolveSubTaskInfo(sub, contractOpts) }))
         : [];
     const subsTotal = resolvedSubs.reduce((acc, s) => acc + s.subtotal, 0);
     return {
         provPrices,
+        contractOpts,
         mainInfo,
         resolvedSubs,
         subsTotal,
@@ -1534,13 +1764,19 @@ function updateOTRowCellsInPlace(item, rowEl) {
     }
 }
 
+function findOTById(id) {
+    if (id === null || id === undefined || id === '') return null;
+    const key = String(id);
+    return currentOTData.find(d => String(d.id) === key) || null;
+}
+
 function handleInlineProviderAssign(e) {
     const sel = e.target;
-    const id = parseInt(sel.getAttribute('data-id'), 10);
+    const id = sel.getAttribute('data-id');
     const chosenProvider = sel.value ? normalizeProviderName(sel.value) : '';
-    if (isNaN(id) || !chosenProvider) return;
+    if (!id || !chosenProvider) return;
 
-    const item = currentOTData.find(d => d.id === id);
+    const item = findOTById(id);
     if (!item) return;
 
     if (!item.originalProveedor) {
@@ -1630,21 +1866,21 @@ function renderTable() {
         tableBody.addEventListener('click', (e) => {
             const btnProv = e.target.closest('.btn-trigger-edit-prov');
             if (btnProv) {
-                const id = parseInt(btnProv.getAttribute('data-id'), 10);
-                if (!isNaN(id)) openEditActivityModal(id, true);
+                const id = btnProv.getAttribute('data-id');
+                if (id) openEditActivityModal(id, true);
                 return;
             }
             const btnSub = e.target.closest('.btn-trigger-subtasks');
             if (btnSub) {
-                const id = parseInt(btnSub.getAttribute('data-id'), 10);
-                if (!isNaN(id)) openSubtasksModal(id);
+                const id = btnSub.getAttribute('data-id');
+                if (id) openSubtasksModal(id);
                 return;
             }
             const btnDelSub = e.target.closest('.btn-remove-subtask-inline');
             if (btnDelSub) {
-                const id = parseInt(btnDelSub.getAttribute('data-id'), 10);
+                const id = btnDelSub.getAttribute('data-id');
                 const subId = btnDelSub.getAttribute('data-subid');
-                const item = currentOTData.find(d => d.id === id);
+                const item = findOTById(id);
                 if (item && Array.isArray(item.subActividades)) {
                     item.subActividades = item.subActividades.filter(s => String(s.id) !== String(subId));
                     updateOTRowCellsInPlace(item, btnDelSub.closest('tr'));
@@ -1655,8 +1891,8 @@ function renderTable() {
             }
             const btn = e.target.closest('.btn-trigger-edit-act');
             if (btn) {
-                const id = parseInt(btn.getAttribute('data-id'), 10);
-                if (!isNaN(id)) openEditActivityModal(id, false);
+                const id = btn.getAttribute('data-id');
+                if (id) openEditActivityModal(id, false);
             }
         });
     }
@@ -1664,11 +1900,11 @@ function renderTable() {
 
 function handleCheckboxChange(e) {
     const cb = e.target;
-    const id = parseInt(cb.getAttribute('data-id'), 10);
+    const id = cb.getAttribute('data-id');
     const sem = parseInt(cb.getAttribute('data-sem'), 10);
     const isChecked = cb.checked;
 
-    const item = currentOTData.find(d => d.id === id);
+    const item = findOTById(id);
     if (!item) return;
 
     if (isChecked && isUnassignedProvider(item.proveedor)) {
@@ -2023,12 +2259,16 @@ function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTit
             <div style="padding: 0.5rem 1rem; background: rgba(16, 185, 129, 0.05); border-top: 1px solid var(--glass-border); font-size: 0.8rem;">
                 <strong style="color: #10B981; display: block; margin-bottom: 0.3rem;">Extras Añadidos en Semana ${w} (${escapeHtml(provName)}):</strong>
                 <ul style="list-style: none; padding: 0; margin: 0;">
-                    ${weekExtras.map((extra, idx) => `
+                    ${weekExtras.map((extra, idx) => {
+                        const qty = Math.max(1, parseFloat(extra.cantidad) || 1);
+                        const qtyText = qty > 1 ? `${qty}x ` : '';
+                        return `
                         <li style="display: flex; justify-content: space-between; margin-bottom: 0.2rem; align-items: center;">
-                            <span>[${escapeHtml(extra.fecha)}] Orden: ${escapeHtml(extra.orden)} - ${escapeHtml(extra.actividad)} (${formatMoneyNIO(extra.valor)})</span>
+                            <span>[${escapeHtml(extra.fecha)}] Orden: ${escapeHtml(extra.orden)} - ${qtyText}${escapeHtml(extra.actividad)} (${formatMoneyNIO(extra.valor)})</span>
                             <button class="btn-icon btn-remove-extra" data-provider="${escapeHtml(provName)}" data-week="${w}" data-idx="${idx}" style="color: var(--danger); padding: 0 4px;" title="Eliminar extra">✖</button>
                         </li>
-                    `).join('')}
+                    `;
+                    }).join('')}
                 </ul>
             </div>
         `;
@@ -2078,14 +2318,30 @@ function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTit
                 </table>
             </div>
             ${extrasListHTML}
+            ${(() => {
+                const provContractOpts = getProviderContractOptionsMap(provName);
+                const extraActKeys = Object.keys(provContractOpts).sort((a, b) => a.localeCompare(b));
+                const hasContractActs = extraActKeys.length > 0;
+                const extraOptionsHTML = (hasContractActs
+                    ? `<option value="">-- Seleccionar actividad --</option>` + extraActKeys.map(k => {
+                        const p = Number(provContractOpts[k]) || 0;
+                        return `<option value="${escapeHtml(k)}" data-price="${p}">${escapeHtml(k)} — ${formatMoneyNIO(p)}</option>`;
+                    }).join('')
+                    : '') + `<option value="__CUSTOM__"${!hasContractActs ? ' selected' : ''}>✏️ Otra / Ingresar manual...</option>`;
+                return `
             <div style="padding: 0.85rem 1rem; background: rgba(0,0,0,0.02); display: flex; gap: 0.5rem; align-items: center; border-top: 1px solid var(--glass-border); flex-wrap: wrap;">
                 <span style="font-size: 0.8rem; font-weight: bold; color: #10B981; width: 60px;">+ Extra:</span>
                 <input type="date" id="extra-date-${cardUid}" class="custom-input" style="width: 120px; font-size: 0.85rem; padding: 0.4rem;" title="Fecha de ejecución">
-                <input type="text" id="extra-orden-${cardUid}" placeholder="No. Orden" class="custom-input" style="width: 100px; font-size: 0.85rem; padding: 0.4rem;">
-                <input type="text" id="extra-name-${cardUid}" placeholder="Actividad" class="custom-input" style="flex: 1; min-width: 140px; font-size: 0.85rem; padding: 0.4rem;">
-                <input type="number" id="extra-amount-${cardUid}" placeholder="Monto (C$)" class="custom-input" style="width: 105px; font-size: 0.85rem; padding: 0.4rem;">
+                <input type="text" id="extra-orden-${cardUid}" placeholder="No. Orden" class="custom-input" style="width: 95px; font-size: 0.85rem; padding: 0.4rem;">
+                <select id="extra-offer-select-${cardUid}" class="custom-select extra-offer-select" data-uid="${cardUid}" data-provider="${escapeHtml(provName)}" style="flex: 1; min-width: 185px; font-size: 0.85rem; padding: 0.4rem;" title="Selecciona una actividad del contrato o elige manual">
+                    ${extraOptionsHTML}
+                </select>
+                <input type="text" id="extra-name-${cardUid}" placeholder="Actividad manual..." class="custom-input ${hasContractActs ? 'hidden' : ''}" style="flex: 1; min-width: 140px; font-size: 0.85rem; padding: 0.4rem;">
+                <input type="number" id="extra-qty-${cardUid}" value="1" min="1" step="1" placeholder="Cant." title="Cantidad / KM" class="custom-input" style="width: 64px; font-size: 0.85rem; padding: 0.4rem; text-align: center;">
+                <input type="number" id="extra-amount-${cardUid}" placeholder="Unit. (C$)" title="Tarifa unitaria en C$ (se multiplica por Cantidad)" min="0" step="0.01" class="custom-input" style="width: 105px; font-size: 0.85rem; padding: 0.4rem;">
                 <button class="btn btn-outline btn-add-extra" data-provider="${escapeHtml(provName)}" data-week="${w}" data-uid="${cardUid}" style="font-size: 0.8rem; padding: 0.4rem 0.8rem; color: #10B981; border-color: #10B981;">Agregar</button>
-            </div>
+            </div>`;
+            })()}
             <div style="padding: 0.85rem 1rem; padding-top: 0; background: rgba(0,0,0,0.02); display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap;">
                 <span style="font-size: 0.8rem; font-weight: bold; color: var(--danger); width: 60px;">- Reclamo:</span>
                 <input type="text" id="deduction-name-${cardUid}" placeholder="Motivo de deducción / Reclamo" class="custom-input" style="flex: 1; min-width: 160px; font-size: 0.85rem; padding: 0.4rem;">
@@ -2146,13 +2402,12 @@ function calculateAndRenderSummary() {
                 week.hasData = true;
                 week.extras = weekExtras;
                 weekExtras.forEach(extra => {
-                    const mappedName = (extra.actividad || '').toUpperCase();
-                    if (!week.data[mappedName]) {
-                        week.data[mappedName] = { cantidad: 0, precioUnitario: extra.valor, total: 0 };
-                    }
-                    week.data[mappedName].cantidad += 1;
-                    week.data[mappedName].total += extra.valor;
-                    week.total += extra.valor;
+                    const qty = Math.max(1, parseFloat(extra.cantidad) || 1);
+                    const unitPrice = (extra.precioUnitario !== undefined && !isNaN(parseFloat(extra.precioUnitario)))
+                        ? parseFloat(extra.precioUnitario)
+                        : (qty > 0 ? (parseFloat(extra.valor) || 0) / qty : 0);
+                    accumulateConsolidatedRow(week.data, (extra.actividad || '').toUpperCase(), qty, unitPrice);
+                    week.total += qty * unitPrice;
                 });
             }
 
@@ -2360,6 +2615,34 @@ function calculateAndRenderSummary() {
                 });
             });
 
+            container.querySelectorAll('.extra-offer-select').forEach(sel => {
+                sel.addEventListener('change', (e) => {
+                    const el = e.currentTarget;
+                    const uid = el.getAttribute('data-uid');
+                    const prov = el.getAttribute('data-provider');
+                    const val = el.value;
+                    const nameInput = document.getElementById(`extra-name-${uid}`);
+                    const amountInput = document.getElementById(`extra-amount-${uid}`);
+                    const contractOpts = getProviderContractOptionsMap(prov);
+
+                    if (val === '__CUSTOM__') {
+                        nameInput?.classList.remove('hidden');
+                        if (nameInput) nameInput.value = '';
+                        if (amountInput) amountInput.value = '';
+                        nameInput?.focus();
+                    } else if (val) {
+                        nameInput?.classList.add('hidden');
+                        if (nameInput) nameInput.value = val;
+                        const p = contractOpts[val] !== undefined ? Number(contractOpts[val]) : 0;
+                        if (amountInput) amountInput.value = p.toFixed(2);
+                    } else {
+                        nameInput?.classList.add('hidden');
+                        if (nameInput) nameInput.value = '';
+                        if (amountInput) amountInput.value = '';
+                    }
+                });
+            });
+
             container.querySelectorAll('.btn-add-extra').forEach(btn => {
                 btn.addEventListener('click', (e) => {
                     const el = e.currentTarget;
@@ -2368,22 +2651,27 @@ function calculateAndRenderSummary() {
                     const uid = el.getAttribute('data-uid');
                     const dateInput = document.getElementById(`extra-date-${uid}`);
                     const ordenInput = document.getElementById(`extra-orden-${uid}`);
+                    const selectInput = document.getElementById(`extra-offer-select-${uid}`);
                     const nameInput = document.getElementById(`extra-name-${uid}`);
+                    const qtyInput = document.getElementById(`extra-qty-${uid}`);
                     const amountInput = document.getElementById(`extra-amount-${uid}`);
 
                     const fecha = dateInput?.value || '';
                     const orden = ordenInput?.value.trim() || '';
-                    const actividad = nameInput?.value.trim() || '';
-                    const valor = parseFloat(amountInput?.value);
+                    const selVal = selectInput?.value || '__CUSTOM__';
+                    const actividad = (selVal === '__CUSTOM__' ? (nameInput?.value.trim() || '') : selVal).trim();
+                    const cantidad = Math.max(1, parseFloat(qtyInput?.value) || 1);
+                    const precioUnitario = parseFloat(amountInput?.value);
+                    const valor = !isNaN(precioUnitario) ? cantidad * precioUnitario : NaN;
 
                     if (prov && fecha && orden && actividad && !isNaN(valor) && valor > 0) {
                         if (!providerExtras[prov]) providerExtras[prov] = { 1: [], 2: [], 3: [], 4: [] };
                         if (!Array.isArray(providerExtras[prov][w])) providerExtras[prov][w] = [];
-                        providerExtras[prov][w].push({ fecha, orden, actividad, valor });
+                        providerExtras[prov][w].push({ fecha, orden, actividad, cantidad, precioUnitario, valor });
                         calculateAndRenderSummary();
                         debouncedSaveWorkspaceState();
                     } else {
-                        alert("Por favor complete Fecha, No. Orden, Actividad y un Valor mayor a 0.");
+                        alert("Por favor complete Fecha, No. Orden, seleccione o escriba la Actividad e indique una Tarifa mayor a 0.");
                     }
                 });
             });
@@ -2840,10 +3128,12 @@ function handlePDFGeneration(e) {
     let totalExtras = 0;
     if (weekExtrasForPDF && weekExtrasForPDF.length > 0) {
         weekExtrasForPDF.forEach(extra => {
+            const qty = Math.max(1, parseFloat(extra.cantidad) || 1);
+            const actDesc = qty > 1 ? `${qty}x ${extra.actividad}` : extra.actividad;
             detailData.push([
                 `[EXTRA] ${extra.orden}`,
                 extra.fecha || '-',
-                extra.actividad,
+                actDesc,
                 `Semana ${targetWeek}`
             ]);
             totalExtras += extra.valor;
@@ -2877,17 +3167,12 @@ function handlePDFGeneration(e) {
     // Agrupamos los extras directamente en el Consolidado para que se fusionen con las regulares
     if (weekExtrasForPDF && weekExtrasForPDF.length > 0) {
         weekExtrasForPDF.forEach(extra => {
-            const mappedName = extra.actividad.toUpperCase();
-            if (!consolidatedData[mappedName]) {
-                consolidatedData[mappedName] = {
-                    cantidad: 0,
-                    precioUnitario: extra.valor,
-                    total: 0
-                };
-            }
-            consolidatedData[mappedName].cantidad += 1;
-            consolidatedData[mappedName].total += extra.valor;
-            grandTotal += extra.valor;
+            const qty = Math.max(1, parseFloat(extra.cantidad) || 1);
+            const unitPrice = (extra.precioUnitario !== undefined && !isNaN(parseFloat(extra.precioUnitario)))
+                ? parseFloat(extra.precioUnitario)
+                : (qty > 0 ? (parseFloat(extra.valor) || 0) / qty : 0);
+            accumulateConsolidatedRow(consolidatedData, (extra.actividad || '').toUpperCase(), qty, unitPrice);
+            grandTotal += qty * unitPrice;
         });
     }
     
@@ -2905,7 +3190,7 @@ function handlePDFGeneration(e) {
         weekDedsForPDF.forEach(ded => {
             // Support multi-month deduction filtering
             if (ded.linkedId && selectedMonth !== 'ALL') {
-                const linkedItem = currentOTData.find(d => d.id === ded.linkedId);
+                const linkedItem = findOTById(ded.linkedId);
                 if (linkedItem && linkedItem.mes !== selectedMonth) return;
             }
             totalDeductions += ded.amount;
@@ -3080,89 +3365,6 @@ document.getElementById('btn-print')?.addEventListener('click', () => {
     window.print();
 });
 
-// Manual Activity Overlay Logic
-const manualOverlay = document.getElementById('manual-activity-overlay');
-const manualProvider = document.getElementById('manual-provider');
-const manualActivity = document.getElementById('manual-activity');
-
-document.getElementById('btn-add-activity')?.addEventListener('click', () => {
-    if(Object.keys(tablaOferta).length === 0) {
-        alert("Configura la Tabla de Oferta primero.");
-        return;
-    }
-    
-    // Populate providers
-    manualProvider.innerHTML = '<option value="">-- Seleccionar --</option>';
-    Object.keys(tablaOferta).forEach(p => {
-        const opt = document.createElement('option');
-        opt.value = p;
-        opt.textContent = p;
-        manualProvider.appendChild(opt);
-    });
-    
-    if(selectedProvider !== 'ALL') {
-        manualProvider.value = selectedProvider;
-        manualProvider.dispatchEvent(new Event('change'));
-    }
-    
-    manualOverlay.classList.remove('hidden');
-});
-
-document.getElementById('close-manual')?.addEventListener('click', () => {
-    manualOverlay.classList.add('hidden');
-});
-
-manualProvider?.addEventListener('change', (e) => {
-    const prov = e.target.value;
-    manualActivity.innerHTML = '';
-    if(prov && tablaOferta[prov]) {
-        Object.keys(tablaOferta[prov]).forEach(act => {
-            const opt = document.createElement('option');
-            opt.value = act;
-            opt.textContent = act;
-            manualActivity.appendChild(opt);
-        });
-    }
-});
-
-document.getElementById('save-manual')?.addEventListener('click', () => {
-    const prov = manualProvider.value;
-    const act = manualActivity.value;
-    const order = document.getElementById('manual-order').value.trim() || 'MANUAL-' + Date.now().toString().slice(-4);
-    const sem = parseInt(document.getElementById('manual-week').value);
-    const month = document.getElementById('manual-month').value;
-    
-    if(!prov || !act) {
-        alert("Selecciona un proveedor y una actividad.");
-        return;
-    }
-    
-    const newItem = {
-        id: Date.now(),
-        orden: order,
-        fecha: 'N/A (Manual)',
-        fechaObj: new Date(),
-        actividad: act,
-        proveedor: prov,
-        semana: sem,
-        mes: month
-    };
-    
-    currentOTData.push(newItem);
-    
-    updateMonthFilter();
-    document.getElementById('month-filter').value = month; // switch to the month we just added
-    
-    if(selectedProvider === 'ALL' || selectedProvider === prov) {
-        renderTable();
-        calculateAndRenderSummary();
-    }
-    
-    saveWorkspaceState();
-    manualOverlay.classList.add('hidden');
-    document.getElementById('manual-order').value = '';
-});
-
 document.getElementById('btn-clear-validations')?.addEventListener('click', () => {
     if(confirm("¿Seguro que deseas limpiar solo las VALIDACIONES (semanas marcadas y reclamos)?\n(El listado del Estado de OT se mantendrá para que puedas usarlo de nuevo)")) {
         if(currentOTData.length > 0) {
@@ -3200,9 +3402,9 @@ function populateEditOfferSelect(providerName, currentActText) {
 }
 
 function openEditActivityModal(otId, focusProvider = false) {
-    const item = currentOTData.find(d => d.id === otId);
+    const item = findOTById(otId);
     if (!item) return;
-    currentEditingOTId = otId;
+    currentEditingOTId = item.id;
 
     const modal = document.getElementById('edit-activity-overlay');
     const orderInput = document.getElementById('edit-ot-order');
@@ -3267,7 +3469,7 @@ document.getElementById('close-edit-activity')?.addEventListener('click', () => 
 
 document.getElementById('save-edit-activity')?.addEventListener('click', () => {
     if (!currentEditingOTId) return;
-    const item = currentOTData.find(d => d.id === currentEditingOTId);
+    const item = findOTById(currentEditingOTId);
     if (!item) return;
 
     const newActivity = document.getElementById('edit-ot-activity-text').value.trim();
@@ -3312,10 +3514,10 @@ document.getElementById('save-edit-activity')?.addEventListener('click', () => {
 let activeSubtaskOtId = null;
 
 function openSubtasksModal(otId) {
-    const item = currentOTData.find(d => d.id === otId);
+    const item = findOTById(otId);
     if (!item) return;
 
-    activeSubtaskOtId = otId;
+    activeSubtaskOtId = item.id;
     const modal = document.getElementById('subtasks-modal-overlay');
     const offerSelect = document.getElementById('subtask-offer-select');
     const customRow = document.getElementById('subtask-custom-row');
@@ -3323,7 +3525,7 @@ function openSubtasksModal(otId) {
     const qtyInput = document.getElementById('subtask-qty');
     const priceInput = document.getElementById('subtask-unit-price');
 
-    const provPrices = getProviderPricesMap(item.proveedor);
+    const provPrices = getProviderContractOptionsMap(item.proveedor);
     const contractKeys = provPrices ? Object.keys(provPrices).sort((a, b) => a.localeCompare(b)) : [];
 
     if (offerSelect) {
@@ -3353,7 +3555,7 @@ function openSubtasksModal(otId) {
 
 function renderSubtasksModalContent() {
     if (activeSubtaskOtId === null) return;
-    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    const item = findOTById(activeSubtaskOtId);
     if (!item) return;
 
     const quant = getOTQuantification(item);
@@ -3412,8 +3614,8 @@ function renderSubtasksModalContent() {
 
 function syncSubtasksUIAfterChange(otId) {
     renderSubtasksModalContent();
-    const item = currentOTData.find(d => d.id === otId);
-    const rowEl = tableBody?.querySelector(`button.btn-trigger-subtasks[data-id="${otId}"]`)?.closest('tr');
+    const item = findOTById(otId);
+    const rowEl = document.getElementById(`ot-row-${otId}`) || tableBody?.querySelector(`button.btn-trigger-subtasks[data-id="${String(otId).replace(/"/g, '\\"')}"]`)?.closest('tr');
     if (item && rowEl) {
         updateOTRowCellsInPlace(item, rowEl);
     } else {
@@ -3428,8 +3630,8 @@ document.getElementById('subtask-offer-select')?.addEventListener('change', (e) 
     const customRow = document.getElementById('subtask-custom-row');
     const customInput = document.getElementById('subtask-custom-text');
     const priceInput = document.getElementById('subtask-unit-price');
-    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
-    const provPrices = item ? getProviderPricesMap(item.proveedor) : null;
+    const item = findOTById(activeSubtaskOtId);
+    const provPrices = item ? getProviderContractOptionsMap(item.proveedor) : null;
 
     if (val === '__CUSTOM__') {
         customRow?.classList.remove('hidden');
@@ -3444,7 +3646,7 @@ document.getElementById('subtask-offer-select')?.addEventListener('change', (e) 
 
 document.getElementById('btn-add-subtask')?.addEventListener('click', () => {
     if (activeSubtaskOtId === null) return;
-    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    const item = findOTById(activeSubtaskOtId);
     if (!item) return;
 
     const offerSelect = document.getElementById('subtask-offer-select');
@@ -3477,7 +3679,7 @@ document.getElementById('btn-add-subtask')?.addEventListener('click', () => {
         offerKey = '';
         resolvedUnitPrice = unitPrice;
     } else {
-        const provPrices = getProviderPricesMap(item.proveedor);
+        const provPrices = getProviderContractOptionsMap(item.proveedor);
         const contractPrice = provPrices && provPrices[offerVal] !== undefined ? Number(provPrices[offerVal]) : 0;
         resolvedUnitPrice = (!isNaN(unitPrice) && unitPrice >= 0) ? unitPrice : contractPrice;
         isCustomPrice = Math.abs(resolvedUnitPrice - contractPrice) > 0.01;
@@ -3504,7 +3706,7 @@ document.getElementById('subtasks-list-container')?.addEventListener('click', (e
     const delBtn = e.target.closest('.btn-modal-del-subtask');
     if (!delBtn || activeSubtaskOtId === null) return;
     const subId = delBtn.getAttribute('data-subid');
-    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    const item = findOTById(activeSubtaskOtId);
     if (!item || !Array.isArray(item.subActividades)) return;
 
     item.subActividades = item.subActividades.filter(s => String(s.id) !== String(subId));
@@ -3515,7 +3717,7 @@ document.getElementById('subtasks-list-container')?.addEventListener('change', (
     const qtyEl = e.target.closest('.subtask-qty-input');
     if (!qtyEl || activeSubtaskOtId === null) return;
     const subId = qtyEl.getAttribute('data-subid');
-    const item = currentOTData.find(d => d.id === activeSubtaskOtId);
+    const item = findOTById(activeSubtaskOtId);
     if (!item || !Array.isArray(item.subActividades)) return;
 
     const sub = item.subActividades.find(s => String(s.id) === String(subId));
@@ -12567,11 +12769,11 @@ function openTarifasModal(prov) {
     if (!modal) return;
 
     currentEditingTariffProvider = prov;
-    const provName = prov.nombre_comercial || prov.nombre;
+    const provName = normalizeProviderName(prov.nombre_comercial || prov.nombre || '');
     if (title) title.textContent = `💲 Tarifario: ${provName}`;
 
     // Obtener actividades de tablaOferta o del proveedor
-    const acts = tablaOferta[provName] || {};
+    const acts = getProviderPricesMap(provName) || {};
     let tList = [];
     if (prov.tarifas && prov.tarifas.length > 0) {
         tList = JSON.parse(JSON.stringify(prov.tarifas));
@@ -12580,7 +12782,8 @@ function openTarifasModal(prov) {
     }
 
     if (fuelInput) {
-        fuelInput.value = (prov.tarifa_combustible !== undefined ? prov.tarifa_combustible : 12.0).toFixed(2);
+        const resolvedFuel = prov.tarifa_combustible !== undefined ? prov.tarifa_combustible : getProviderFuelRate(provName);
+        fuelInput.value = (Number(resolvedFuel) || 0).toFixed(2);
     }
 
     function renderModalRows() {
@@ -12591,9 +12794,9 @@ function openTarifasModal(prov) {
         tList.forEach((item, i) => {
             const tr = document.createElement('tr');
             tr.innerHTML = `
-                <td><input type="text" class="custom-input" value="${item.rms || ''}" style="width: 100%; font-size: 0.82rem;" data-m-rms="${i}"></td>
-                <td><input type="text" class="custom-input" value="${item.descripcion || ''}" style="width: 100%; font-size: 0.82rem;" data-m-desc="${i}"></td>
-                <td><input type="number" class="custom-input" value="${item.tarifa || 0}" style="width: 100%; text-align: right; font-size: 0.82rem;" data-m-price="${i}"></td>
+                <td><input type="text" class="custom-input" value="${escapeHtml(item.rms || '')}" style="width: 100%; font-size: 0.82rem;" data-m-rms="${i}"></td>
+                <td><input type="text" class="custom-input" value="${escapeHtml(item.descripcion || '')}" style="width: 100%; font-size: 0.82rem;" data-m-desc="${i}"></td>
+                <td><input type="number" class="custom-input" value="${Number(item.tarifa) || 0}" step="0.01" min="0" style="width: 100%; text-align: right; font-size: 0.82rem;" data-m-price="${i}"></td>
                 <td style="text-align: center;"><button class="btn-icon" data-del-m="${i}" style="color: var(--danger);">✖</button></td>
             `;
 
@@ -12611,37 +12814,35 @@ function openTarifasModal(prov) {
 
     renderModalRows();
 
-    document.getElementById('btn-add-modal-tariff')?.addEventListener('click', () => {
-        tList.push({ rms: '', descripcion: 'NUEVA ACTIVIDAD', tarifa: 0 });
-        renderModalRows();
-    });
+    const addModalTariffBtn = document.getElementById('btn-add-modal-tariff');
+    if (addModalTariffBtn) {
+        addModalTariffBtn.onclick = () => {
+            tList.push({ rms: '', descripcion: '', tarifa: 0 });
+            renderModalRows();
+            const descInputs = tbody?.querySelectorAll('input[data-m-desc]');
+            if (descInputs && descInputs.length > 0) descInputs[descInputs.length - 1].focus();
+        };
+    }
 
     const saveBtn = document.getElementById('btn-save-modal-tarifas');
     if (saveBtn) {
         saveBtn.onclick = () => {
-            prov.tarifas = tList;
-            prov.tarifa_combustible = parseFloat(fuelInput?.value) || 12.0;
+            const cleanList = tList
+                .map(t => ({
+                    rms: (t.rms || '').trim(),
+                    descripcion: (t.descripcion || '').trim(),
+                    tarifa: parseFloat(t.tarifa) || 0
+                }))
+                .filter(t => t.descripcion !== '');
+            const newFuel = Math.max(0, parseFloat(fuelInput?.value) || 0);
 
-            // Actualizar tablaOferta
-            tablaOferta[provName] = {};
-            tList.forEach(t => {
-                if (t.descripcion) {
-                    tablaOferta[provName][t.descripcion.trim()] = parseFloat(t.tarifa) || 0;
-                }
-            });
+            prov.tarifas = cleanList;
+            prov.tarifa_combustible = newFuel;
 
-            saveAndRefresh();
-            safeSaveProvidersLocally(proveedoresRegistrados);
-            try {
-                fetch('/api/save-provider', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(prov)
-                }).catch(() => {});
-            } catch(e){}
-            renderDirectory();
+            syncProviderContractTariffs(provName, cleanList, newFuel, true);
+            if (typeof renderDirectory === 'function') renderDirectory();
             modal.classList.add('hidden');
-            alert(`¡Tarifario de "${provName}" actualizado con éxito!`);
+            alert(`¡Tarifario de "${provName}" actualizado con éxito (${cleanList.length} actividades + combustible C$${newFuel.toFixed(2)}/km)!`);
         };
     }
 
