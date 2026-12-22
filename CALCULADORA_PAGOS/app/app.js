@@ -7,6 +7,8 @@ let selectedProvider = 'ALL';
 let providerDeductions = {}; // { "GLOBAL AIR": { 1: [{name, amount}], 2: [], ... } }
 let providerFacturas = {}; // { provider: { month: { 1: "FAC", 2: "" } } }
 let providerExtras = {}; // { provider: { month: { 1: [{orden, actividad, valor}], ... } } }
+let providerRegimes = {}; // { [normProviderName]: regimenString }
+const IVA_RATE = 0.15;
 let consolidadoScope = 'ALL'; // 'ALL' = ver todos los proveedores consolidados, 'CURRENT' = solo proveedor seleccionado
 let consolidadoGroupBy = 'PROVIDER'; // 'PROVIDER' = agrupado por proveedor, 'WEEK' = agrupado por semana
 let consolidadoFilterProvider = 'ALL'; // Filtro por chip de proveedor en el consolidado
@@ -336,6 +338,14 @@ document.addEventListener('DOMContentLoaded', () => {
             tablaOferta = JSON.parse(savedOferta);
         } catch(e) {}
     }
+
+    const savedRegimes = localStorage.getItem('calcPago_providerRegimes');
+    if (savedRegimes) {
+        try {
+            const parsedReg = JSON.parse(savedRegimes);
+            if (parsedReg && typeof parsedReg === 'object') providerRegimes = parsedReg;
+        } catch(e) {}
+    }
     
     // Auto-restaurar estado de la sesión guardado previamente
     const savedStateStr = localStorage.getItem('calcPago_workspaceState');
@@ -353,6 +363,9 @@ document.addEventListener('DOMContentLoaded', () => {
             if (state.providerDeductions) providerDeductions = state.providerDeductions;
             if (state.providerFacturas) providerFacturas = state.providerFacturas;
             if (state.providerExtras) providerExtras = state.providerExtras;
+            if (state.providerRegimes && typeof state.providerRegimes === 'object') {
+                providerRegimes = { ...providerRegimes, ...state.providerRegimes };
+            }
             if (state.selectedProvider) selectedProvider = normalizeProviderName(state.selectedProvider);
 
             consolidateEnergyProvider();
@@ -1566,7 +1579,52 @@ function getProviderContractOptionsMap(providerName) {
     return cloned;
 }
 
-function syncProviderContractTariffs(rawProvName, tList, fuelRate = null, createIfMissing = false) {
+function getProviderTaxInfo(providerName) {
+    const normName = normalizeProviderName(providerName || '');
+    const rec = normName ? getProviderRecordByName(normName) : null;
+    const regimen = (rec && rec.regimen)
+        ? rec.regimen
+        : ((normName && providerRegimes[normName]) ? providerRegimes[normName] : 'Régimen de Cuota Fija');
+    const upper = String(regimen || '').toUpperCase();
+    const isExempt = upper.includes('CUOTA FIJA') || upper.includes('NO INSCRITA') || upper.includes('EXENTO') || upper.includes('SIN IVA');
+    const appliesIVA = !isExempt && (upper.includes('GENERAL') || upper.includes('NORMAL') || upper.includes('COMPRA ÚNICA') || upper.includes('COMPRA UNICA'));
+    return {
+        regimen,
+        appliesIVA,
+        ivaRate: appliesIVA ? IVA_RATE : 0,
+        shortLabel: appliesIVA ? 'Régimen General (+15% IVA)' : 'Cuota Fija (Sin IVA)'
+    };
+}
+
+function setProviderTaxRegime(providerName, newRegimen) {
+    const normName = normalizeProviderName(providerName || '');
+    if (!normName || !newRegimen) return;
+
+    providerRegimes[normName] = newRegimen;
+    try {
+        localStorage.setItem('calcPago_providerRegimes', JSON.stringify(providerRegimes));
+    } catch (e) {}
+
+    const provRecord = getProviderRecordByName(normName);
+    if (provRecord) {
+        provRecord.regimen = newRegimen;
+        safeSaveProvidersLocally(proveedoresRegistrados);
+        try {
+            fetch('/api/save-provider', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(provRecord)
+            }).catch(() => {});
+        } catch (e) {}
+    }
+
+    calculateAndRenderSummary();
+    updateProviderPricesTable();
+    if (typeof renderDirectory === 'function') renderDirectory();
+    debouncedSaveWorkspaceState();
+}
+
+function syncProviderContractTariffs(rawProvName, tList, fuelRate = null, createIfMissing = false, regimen = null) {
     const normName = normalizeProviderName(rawProvName || '');
     if (!normName) return '';
 
@@ -1590,12 +1648,20 @@ function syncProviderContractTariffs(rawProvName, tList, fuelRate = null, create
         tablaOferta['GLOBAL'] = cleanOfferMap;
     }
 
+    if (regimen) {
+        providerRegimes[normName] = regimen;
+        try {
+            localStorage.setItem('calcPago_providerRegimes', JSON.stringify(providerRegimes));
+        } catch (e) {}
+    }
+
     let provRecord = getProviderRecordByName(normName);
     if (!provRecord && createIfMissing && Array.isArray(proveedoresRegistrados)) {
         provRecord = {
             id: 'prov_' + Date.now(),
             nombre_comercial: normName,
             nombre_representante: '',
+            regimen: regimen || providerRegimes[normName] || 'Régimen de Cuota Fija',
             estado: 'ACTIVO',
             tarifa_combustible: fuelRate !== null ? (parseFloat(fuelRate) || 0) : 12.0,
             tarifas: []
@@ -1612,6 +1678,9 @@ function syncProviderContractTariffs(rawProvName, tList, fuelRate = null, create
 
         if (fuelRate !== null && !isNaN(parseFloat(fuelRate))) {
             provRecord.tarifa_combustible = Math.max(0, parseFloat(fuelRate));
+        }
+        if (regimen) {
+            provRecord.regimen = regimen;
         }
         safeSaveProvidersLocally(proveedoresRegistrados);
         try {
@@ -2205,7 +2274,26 @@ document.getElementById('btn-consolidado-group-week')?.addEventListener('click',
     calculateAndRenderSummary();
 });
 
-function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTitle = true) {
+function buildRegimenSelectHTML(provName) {
+    const tax = getProviderTaxInfo(provName);
+    const cls = tax.appliesIVA ? 'regimen-iva' : 'regimen-cuota-fija';
+    const cur = tax.regimen;
+    const opts = [
+        { value: 'Régimen de Cuota Fija', label: '📄 Cuota Fija (Sin IVA)' },
+        { value: 'Régimen General', label: '🏛️ Régimen General (+15% IVA)' },
+        { value: 'Régimen Compra Única', label: '🏛️ Compra Única (+15% IVA)' },
+        { value: 'Persona Natural No Inscrita en DGI', label: '📄 No Inscrita DGI (Sin IVA)' }
+    ];
+    if (!opts.some(o => o.value === cur)) {
+        opts.unshift({ value: cur, label: `${tax.appliesIVA ? '🏛️' : '📄'} ${cur}` });
+    }
+    const optsHTML = opts.map(o =>
+        `<option value="${escapeHtml(o.value)}"${o.value === cur ? ' selected' : ''}>${escapeHtml(o.label)}</option>`
+    ).join('');
+    return `<select class="custom-select consolidado-regimen-select ${cls}" data-provider="${escapeHtml(provName)}" title="Cambiar régimen fiscal (Cuota Fija sin IVA vs Régimen General +15% IVA)">${optsHTML}</select>`;
+}
+
+function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTitle = true, showRegimenSelector = false) {
     let tbodyHTML = '';
     Object.keys(week.data).forEach(act => {
         const row = week.data[act];
@@ -2284,6 +2372,27 @@ function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTit
     const providerPill = showProviderTagInTitle
         ? `<span class="provider-name-badge">🏷️ ${escapeHtml(provName)}</span>`
         : '';
+    const regimenSelectPill = showRegimenSelector ? buildRegimenSelectHTML(provName) : '';
+
+    const footerHTML = week.appliesIVA ? `
+                        <tr class="consolidado-iva-row" style="font-weight: 600; background: rgba(0,0,0,0.025);">
+                            <td colspan="3" style="text-align:right; color: var(--text-main);">SUBTOTAL SEMANA ${w} (SIN IVA):</td>
+                            <td style="text-align:right; color: var(--text-main);">${formatMoneyNIO(week.subtotalNet)}</td>
+                        </tr>
+                        <tr class="consolidado-iva-row" style="font-weight: 700; background: rgba(245, 158, 11, 0.08);">
+                            <td colspan="3" style="text-align:right; color: #B45309;">IVA (15%):</td>
+                            <td style="text-align:right; color: #B45309;">${formatMoneyNIO(week.ivaAmount)}</td>
+                        </tr>
+                        <tr>
+                            <td colspan="3" style="text-align:right; color: ${wColor};">TOTAL A PAGAR SEMANA ${w} — ${escapeHtml(provName)} (IVA INCL.):</td>
+                            <td style="text-align:right; color: ${wColor}; font-size: 1.1rem;">${formatMoneyNIO(week.finalTotal)}</td>
+                        </tr>
+    ` : `
+                        <tr>
+                            <td colspan="3" style="text-align:right; color: ${wColor};">TOTAL A PAGAR SEMANA ${w} — ${escapeHtml(provName)}:</td>
+                            <td style="text-align:right; color: ${wColor}; font-size: 1.1rem;">${formatMoneyNIO(week.finalTotal)}</td>
+                        </tr>
+    `;
 
     return `
         <div style="margin-bottom: 1.5rem; border: 1px solid ${wColor}80; border-radius: 10px; overflow: hidden; background: var(--bg-panel); box-shadow: 0 4px 6px -1px ${wColor}22;">
@@ -2291,6 +2400,7 @@ function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTit
                 <div style="display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap;">
                     <h4 style="margin: 0; font-size: 1.08rem; color: ${wColor}; font-weight: 800; text-shadow: 0 1px 2px rgba(0,0,0,0.06);">Semana ${w}</h4>
                     ${providerPill}
+                    ${regimenSelectPill}
                     <input type="text" class="custom-input invoice-input" data-provider="${escapeHtml(provName)}" data-week="${w}" placeholder="No. Factura" value="${escapeHtml(week.factura || '')}" style="padding: 0.3rem 0.5rem; font-size: 0.85rem; width: 150px; border-color: ${wColor}40;" title="Factura de ${escapeHtml(provName)} - Semana ${w}">
                 </div>
                 <button class="btn btn-primary btn-pdf-dynamic" data-provider="${escapeHtml(provName)}" data-week="${w}" style="background-color: ${wColor}; border-color: ${wColor}; color: white; padding: 0.4rem 0.85rem; font-size: 0.8rem; display: flex; align-items: center; gap: 0.45rem; transition: all 0.2s;" title="Descargar PDF individual de ${escapeHtml(provName)} - Semana ${w}">📄 Descargar PDF</button>
@@ -2310,10 +2420,7 @@ function renderProviderWeekCard(provName, w, week, cardUid, showProviderTagInTit
                         ${dedBodyHTML}
                     </tbody>
                     <tfoot style="font-weight: 700; background: rgba(0,0,0,0.05);">
-                        <tr>
-                            <td colspan="3" style="text-align:right; color: ${wColor};">TOTAL A PAGAR SEMANA ${w} — ${escapeHtml(provName)}:</td>
-                            <td style="text-align:right; color: ${wColor}; font-size: 1.1rem;">${formatMoneyNIO(week.finalTotal)}</td>
-                        </tr>
+                        ${footerHTML}
                     </tfoot>
                 </table>
             </div>
@@ -2380,9 +2487,10 @@ function calculateAndRenderSummary() {
         const weeksMap = {};
         let provTotal = 0;
         let weeksCount = 0;
+        const taxInfo = getProviderTaxInfo(provName);
 
         for (let w = 1; w <= 4; w++) {
-            const week = { data: {}, total: 0, finalTotal: 0, hasData: false, deductions: [], extras: [], factura: '' };
+            const week = { data: {}, total: 0, subtotalNet: 0, appliesIVA: taxInfo.appliesIVA, ivaRate: taxInfo.ivaRate, ivaAmount: 0, regimen: taxInfo.regimen, finalTotal: 0, hasData: false, deductions: [], extras: [], factura: '' };
 
             const otItems = currentOTData.filter(d => d.semana === w && areProviderNamesEqual(d.proveedor, provName));
             otItems.forEach(item => {
@@ -2420,14 +2528,18 @@ function calculateAndRenderSummary() {
             }
 
             if (week.hasData) {
-                week.finalTotal = week.total - totalDeductions;
+                const netSubtotal = week.total - totalDeductions;
+                const ivaAmount = taxInfo.appliesIVA ? Math.round(Math.max(0, netSubtotal) * taxInfo.ivaRate * 100) / 100 : 0;
+                week.subtotalNet = netSubtotal;
+                week.ivaAmount = ivaAmount;
+                week.finalTotal = Math.round((netSubtotal + ivaAmount) * 100) / 100;
                 week.factura = getProviderWeekInvoice(provName, w, selectedMonth);
                 weeksMap[w] = week;
                 provTotal += week.finalTotal;
                 weeksCount++;
             }
         }
-        return { weeks: weeksMap, total: provTotal, weeksCount };
+        return { weeks: weeksMap, total: Math.round(provTotal * 100) / 100, weeksCount, taxInfo };
     };
 
     allActiveProviders.forEach(provName => {
@@ -2509,7 +2621,7 @@ function calculateAndRenderSummary() {
                     provsInWeek.forEach(provName => {
                         const pIdx = allActiveProviders.indexOf(provName);
                         const cardUid = `p${pIdx}_w${w}`;
-                        weekGroupHTML += renderProviderWeekCard(provName, w, perProviderSummary[provName].weeks[w], cardUid, true);
+                        weekGroupHTML += renderProviderWeekCard(provName, w, perProviderSummary[provName].weeks[w], cardUid, true, true);
                     });
                     container.innerHTML += weekGroupHTML;
                 }
@@ -2524,12 +2636,13 @@ function calculateAndRenderSummary() {
                     for (let w = 1; w <= 4; w++) {
                         if (pSum.weeks[w]) {
                             const cardUid = `p${pIdx}_w${w}`;
-                            cardsHTML += renderProviderWeekCard(provName, w, pSum.weeks[w], cardUid, true);
+                            cardsHTML += renderProviderWeekCard(provName, w, pSum.weeks[w], cardUid, true, false);
                         }
                     }
                     const switchBtnHTML = isActiveTop
                         ? `<span style="font-size: 0.74rem; font-weight: 700; color: #065F46; background: #D1FAE5; padding: 0.2rem 0.6rem; border-radius: 999px;">✓ Activo arriba</span>`
                         : `<button type="button" class="btn btn-outline btn-switch-provider-top" data-provider="${escapeHtml(provName)}" style="font-size: 0.75rem; padding: 0.22rem 0.65rem; border-color: var(--primary); color: var(--primary);" title="Cargar las OTs de ${escapeHtml(provName)} en la tabla superior">🔍 Ver OTs arriba</button>`;
+                    const ivaTag = pSum.taxInfo?.appliesIVA ? ' <span style="font-size: 0.72rem; font-weight: 700; color: #B45309;">(IVA incl.)</span>' : '';
 
                     container.innerHTML += `
                         <div class="provider-consolidado-group">
@@ -2537,10 +2650,11 @@ function calculateAndRenderSummary() {
                                 <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
                                     <span style="font-size: 1.05rem; font-weight: 800; color: #064E3B;">🏷️ ${escapeHtml(provName)}</span>
                                     ${switchBtnHTML}
+                                    ${buildRegimenSelectHTML(provName)}
                                 </div>
                                 <div style="display: flex; align-items: center; gap: 0.9rem; flex-wrap: wrap;">
                                     <span style="font-size: 0.82rem; color: var(--text-muted); font-weight: 600;">${pSum.weeksCount} semana${pSum.weeksCount !== 1 ? 's' : ''}</span>
-                                    <span style="font-size: 1rem; font-weight: 800; color: var(--primary);">Total Proveedor: ${formatMoneyNIO(pSum.total)}</span>
+                                    <span style="font-size: 1rem; font-weight: 800; color: var(--primary);">Total Proveedor: ${formatMoneyNIO(pSum.total)}${ivaTag}</span>
                                 </div>
                             </div>
                             <div class="provider-consolidado-group-body">
@@ -2558,6 +2672,15 @@ function calculateAndRenderSummary() {
                 : 'No hay actividades validadas. Seleccione actividades arriba para ver los consolidados.';
             container.innerHTML = `<p style="color: var(--text-muted); text-align: center; margin: 2rem 0;">${emptyMsg}</p>`;
         } else {
+            container.querySelectorAll('.consolidado-regimen-select').forEach(sel => {
+                sel.addEventListener('change', (e) => {
+                    const prov = e.currentTarget.getAttribute('data-provider');
+                    if (prov) {
+                        setProviderTaxRegime(prov, e.currentTarget.value);
+                    }
+                });
+            });
+
             container.querySelectorAll('.btn-switch-provider-top').forEach(btn => {
                 btn.addEventListener('click', (e) => {
                     const targetProv = e.currentTarget.getAttribute('data-provider');
@@ -2896,6 +3019,7 @@ function saveWorkspaceState() {
             providerDeductions,
             providerFacturas,
             providerExtras,
+            providerRegimes,
             selectedProvider,
             tablaOferta
         };
@@ -2932,6 +3056,7 @@ document.getElementById('btn-save-progress')?.addEventListener('click', async ()
         deductions: providerDeductions,
         extras: providerExtras,
         facturas: providerFacturas,
+        providerRegimes: providerRegimes,
         tablaOferta: tablaOferta
     };
     
@@ -3001,6 +3126,14 @@ document.getElementById('input-load-progress')?.addEventListener('change', (e) =
             if (saveObj.deductions) providerDeductions = saveObj.deductions;
             if (saveObj.extras) providerExtras = saveObj.extras;
             if (saveObj.facturas) providerFacturas = saveObj.facturas;
+            if (saveObj.providerRegimes && typeof saveObj.providerRegimes === 'object') {
+                providerRegimes = { ...providerRegimes, ...saveObj.providerRegimes };
+                try { localStorage.setItem('calcPago_providerRegimes', JSON.stringify(providerRegimes)); } catch (e) {}
+                Object.keys(saveObj.providerRegimes).forEach(pKey => {
+                    const rec = getProviderRecordByName(pKey);
+                    if (rec && saveObj.providerRegimes[pKey]) rec.regimen = saveObj.providerRegimes[pKey];
+                });
+            }
             normalizeProviderMaps();
 
             // 4. Restaurar proveedor seleccionado si venía en el JSON
@@ -3086,10 +3219,14 @@ function handlePDFGeneration(e) {
     const selectedMonth = document.getElementById('month-filter')?.value || 'ALL';
     
     const invoiceNum = getProviderWeekInvoice(targetProvider, targetWeek, selectedMonth) || 'N/A';
+    const taxInfo = getProviderTaxInfo(targetProvider);
     
     doc.setFont("helvetica", "bold");
     doc.text(`Factura / Referencia: ${invoiceNum}`, 40, 115);
     doc.setFont("helvetica", "normal");
+    doc.setFontSize(10);
+    doc.text(`Régimen Fiscal: ${taxInfo.regimen} (${taxInfo.appliesIVA ? 'Aplica IVA 15%' : 'Sin IVA / Exento'})`, 40, 132);
+    doc.setFontSize(12);
     
     const filteredData = currentOTData.filter(d => areProviderNamesEqual(d.proveedor, targetProvider));
     const validatedActivities = filteredData.filter(d => d.semana === targetWeek);
@@ -3103,7 +3240,7 @@ function handlePDFGeneration(e) {
     // Detalle de OTs
     doc.setFontSize(14);
     doc.setFont("helvetica", "bold");
-    doc.text(`Detalle de Actividades - Semana ${targetWeek} (${targetProvider})`, 40, 130);
+    doc.text(`Detalle de Actividades - Semana ${targetWeek} (${targetProvider})`, 40, 155);
     
     const detailData = [];
     validatedActivities.forEach(item => {
@@ -3141,7 +3278,7 @@ function handlePDFGeneration(e) {
     }
     
     doc.autoTable({
-        startY: 145,
+        startY: 165,
         head: [['Orden de Trabajo', 'Fecha Ejecución', 'Actividad', 'Semana']],
         body: detailData,
         headStyles: { fillColor: verdeSINSA },
@@ -3203,21 +3340,38 @@ function handlePDFGeneration(e) {
         });
     }
     
-    const finalTotal = grandTotal - totalDeductions;
+    const netSubtotal = grandTotal - totalDeductions;
+    const ivaAmount = taxInfo.appliesIVA ? Math.round(Math.max(0, netSubtotal) * taxInfo.ivaRate * 100) / 100 : 0;
+    const finalTotal = Math.round((netSubtotal + ivaAmount) * 100) / 100;
     
-    let finalY = doc.lastAutoTable.finalY || 145;
+    let finalY = doc.lastAutoTable.finalY || 165;
     
     doc.setFontSize(14);
     doc.setFont("helvetica", "bold");
     doc.text(`Consolidado de Pagos - Semana ${targetWeek} (${targetProvider})`, 40, finalY + 30);
+
+    const pdfFootRows = taxInfo.appliesIVA ? [
+        ['', '', 'SUBTOTAL (SIN IVA):', formatMoneyNIO(netSubtotal)],
+        ['', '', 'IVA (15%):', formatMoneyNIO(ivaAmount)],
+        ['', '', 'TOTAL A PAGAR (IVA INCL.):', formatMoneyNIO(finalTotal)]
+    ] : [
+        ['', '', 'TOTAL A PAGAR:', formatMoneyNIO(finalTotal)]
+    ];
     
     doc.autoTable({
         startY: finalY + 40,
         head: [['Actividad', 'Cantidad', 'Valor Unitario', 'Total']],
         body: consBody,
         headStyles: { fillColor: naranjaSINSA },
-        foot: [['', '', 'TOTAL A PAGAR:', formatMoneyNIO(finalTotal)]],
+        foot: pdfFootRows,
         footStyles: { fillColor: verdeSINSA, textColor: [255, 255, 255], fontStyle: 'bold' },
+        didParseCell: function(data) {
+            if (taxInfo.appliesIVA && data.section === 'foot' && data.row.index < 2) {
+                data.cell.styles.fillColor = [237, 242, 247];
+                data.cell.styles.textColor = [30, 41, 59];
+                data.cell.styles.fontStyle = 'bold';
+            }
+        },
         styles: { textColor: grisOscuro, fontSize: 10 },
         columnStyles: { 
             1: { halign: 'center' },
@@ -12764,6 +12918,7 @@ function openTarifasModal(prov) {
     const title = document.getElementById('edit-tarifas-title');
     const tbody = document.getElementById('modal-tarifas-body');
     const fuelInput = document.getElementById('modal-fuel-rate');
+    const regimenSelect = document.getElementById('modal-provider-regimen');
     const countLabel = document.getElementById('edit-tarifas-count');
 
     if (!modal) return;
@@ -12784,6 +12939,10 @@ function openTarifasModal(prov) {
     if (fuelInput) {
         const resolvedFuel = prov.tarifa_combustible !== undefined ? prov.tarifa_combustible : getProviderFuelRate(provName);
         fuelInput.value = (Number(resolvedFuel) || 0).toFixed(2);
+    }
+
+    if (regimenSelect) {
+        regimenSelect.value = prov.regimen || getProviderTaxInfo(provName).regimen;
     }
 
     function renderModalRows() {
@@ -12835,11 +12994,13 @@ function openTarifasModal(prov) {
                 }))
                 .filter(t => t.descripcion !== '');
             const newFuel = Math.max(0, parseFloat(fuelInput?.value) || 0);
+            const newRegimen = regimenSelect ? regimenSelect.value : null;
 
             prov.tarifas = cleanList;
             prov.tarifa_combustible = newFuel;
+            if (newRegimen) prov.regimen = newRegimen;
 
-            syncProviderContractTariffs(provName, cleanList, newFuel, true);
+            syncProviderContractTariffs(provName, cleanList, newFuel, true, newRegimen);
             if (typeof renderDirectory === 'function') renderDirectory();
             modal.classList.add('hidden');
             alert(`¡Tarifario de "${provName}" actualizado con éxito (${cleanList.length} actividades + combustible C$${newFuel.toFixed(2)}/km)!`);

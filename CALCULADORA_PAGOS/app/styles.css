@@ -2827,6 +2827,52 @@ body {
     border-color: rgba(16, 185, 129, 0.35);
 }
 
+/* Selector inline de régimen fiscal (Cuota Fija vs Régimen General +15% IVA) */
+.consolidado-regimen-select {
+    width: auto;
+    max-width: 235px;
+    padding: 0.22rem 0.55rem;
+    font-size: 0.76rem;
+    font-weight: 700;
+    border-radius: 999px;
+    cursor: pointer;
+    border: 1px solid #94A3B8;
+    background: #F8FAFC;
+    color: #334155;
+    transition: all 0.18s ease;
+}
+
+.consolidado-regimen-select.regimen-iva {
+    background: #FEF3C7;
+    border-color: #F59E0B;
+    color: #92400E;
+}
+
+.consolidado-regimen-select.regimen-cuota-fija {
+    background: #ECFDF5;
+    border-color: #6EE7B7;
+    color: #065F46;
+}
+
+[data-theme="dark"] .consolidado-regimen-select.regimen-iva {
+    background: rgba(245, 158, 11, 0.18);
+    border-color: rgba(245, 158, 11, 0.55);
+    color: #FCD34D;
+}
+
+[data-theme="dark"] .consolidado-regimen-select.regimen-cuota-fija {
+    background: rgba(16, 185, 129, 0.16);
+    border-color: rgba(16, 185, 129, 0.45);
+    color: #6EE7B7;
+}
+
+.consolidado-iva-row td {
+    font-size: 0.9rem;
+    padding-top: 0.42rem;
+    padding-bottom: 0.42rem;
+    border-top: 1px dashed var(--glass-border);
+}
+
 
 
 
