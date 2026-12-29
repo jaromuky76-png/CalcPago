@@ -11,7 +11,7 @@
     "telefono": "8899-7766",
     "correo": "globalair.nic@gmail.com",
     "direccion": "Bo. San Judas, del ceibo 2c al sur, Managua",
-    "tarifa_combustible": 15.0,
+    "tarifa_combustible": 12.0,
     "tarifas": [
       {
         "rms": "101026007",

@@ -5634,6 +5634,36 @@ async function loadProveedoresRegistrados() {
         }
     });
 
+    // Corrección única: tarifa de combustible GLOBAL AIR es C$12.00/km (no C$15.00/km)
+    if (!localStorage.getItem('calcPago_fix_global_fuel_12_v1')) {
+        const globalRec = proveedoresRegistrados.find(p => areProviderNamesEqual(p.nombre_comercial || p.nombre || '', 'GLOBAL AIR'));
+        if (globalRec) {
+            if (Number(globalRec.tarifa_combustible) === 15) {
+                globalRec.tarifa_combustible = 12.0;
+            }
+            if (Array.isArray(globalRec.tarifas)) {
+                globalRec.tarifas.forEach(t => {
+                    if (t && isFuelActivityDesc(t.descripcion) && Number(t.tarifa) === 15) {
+                        t.tarifa = 12.0;
+                    }
+                });
+            }
+        }
+        ['GLOBAL AIR', 'GLOBAL'].forEach(gk => {
+            if (tablaOferta && tablaOferta[gk]) {
+                Object.keys(tablaOferta[gk]).forEach(ak => {
+                    if (isFuelActivityDesc(ak) && Number(tablaOferta[gk][ak]) === 15) {
+                        tablaOferta[gk][ak] = 12.0;
+                    }
+                });
+            }
+        });
+        try {
+            localStorage.setItem('calcPago_fix_global_fuel_12_v1', '1');
+            localStorage.setItem('calcPago_tablaOferta', JSON.stringify(tablaOferta));
+        } catch (e) {}
+    }
+
     localStorage.setItem('calcPago_proveedoresRegistrados', JSON.stringify(proveedoresRegistrados));
     syncAllProvidersToTablaOferta();
     renderTable();
@@ -6901,9 +6931,9 @@ function getProspectOfferProfileData(profileId) {
     const serviceTarifas = rawTarifas.filter(t => !isFuelActivityDesc(t.descripcion));
     const embeddedFuelItem = rawTarifas.find(t => isFuelActivityDesc(t.descripcion));
     const recFuelRate = typeof getProviderFuelRate === 'function' ? (Number(getProviderFuelRate(profile.refProvider)) || 0) : 0;
-    const fuelRate = (embeddedFuelItem && embeddedFuelItem.tarifa > 0)
-        ? embeddedFuelItem.tarifa
-        : recFuelRate;
+    const fuelRate = recFuelRate > 0
+        ? recFuelRate
+        : ((embeddedFuelItem && embeddedFuelItem.tarifa > 0) ? embeddedFuelItem.tarifa : 0);
 
     return {
         ...profile,
@@ -6974,19 +7004,11 @@ async function downloadCurrentOfferExcel(profileId) {
             titleCell.border = { bottom: { style: 'medium', color: { argb: 'FF00A859' } } };
             ws.getRow(1).height = 34;
 
-            // Row 2: Subtitle (pre-tax notice)
-            ws.mergeCells('A2:C2');
-            const subCell = ws.getCell('A2');
-            subCell.value = 'Valores expresados en Córdobas (C$) — Precios antes de impuestos';
-            subCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF475569' } };
-            subCell.alignment = { horizontal: 'center', vertical: 'middle' };
-            ws.getRow(2).height = 22;
+            // Row 2: Spacer
+            ws.getRow(2).height = 12;
 
-            // Row 3: Spacer
-            ws.getRow(3).height = 10;
-
-            // Row 4: Table Header
-            const headerRow = ws.getRow(4);
+            // Row 3: Table Header
+            const headerRow = ws.getRow(3);
             headerRow.values = ['N°', 'DESCRIPCIÓN DE LA ACTIVIDAD', 'TARIFA (C$)'];
             headerRow.height = 26;
             headerRow.eachCell((cell) => {
@@ -7002,7 +7024,7 @@ async function downloadCurrentOfferExcel(profileId) {
             });
 
             // Activity Rows
-            let rowIdx = 5;
+            let rowIdx = 4;
             prof.tarifas.forEach((item, i) => {
                 const row = ws.getRow(rowIdx);
                 row.values = [i + 1, item.descripcion || '', roundMoney2(item.tarifa)];
@@ -7094,7 +7116,6 @@ async function downloadCurrentOfferExcel(profileId) {
 
     const wsData = [
         ['TABLA DE ACTIVIDADES Y TARIFAS DE SERVICIOS — SINSA'],
-        ['Valores expresados en Córdobas (C$) — Precios antes de impuestos'],
         [],
         ['N°', 'DESCRIPCIÓN DE LA ACTIVIDAD', 'TARIFA (C$)'],
         ...prof.tarifas.map((item, i) => [i + 1, item.descripcion || '', formatCordobaUS(item.tarifa)])
