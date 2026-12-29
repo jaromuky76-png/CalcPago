@@ -382,6 +382,49 @@
                                     </button>
                                 </div>
                             </div>
+
+                            <!-- BANNER DE MACHOTE DE CONTRATO Y OFERTA VIGENTE PARA ENVIAR POR CORREO -->
+                            <div class="prospect-docs-box">
+                                <div class="prospect-docs-header">
+                                    <div style="display: flex; align-items: flex-start; gap: 0.85rem; max-width: 680px;">
+                                        <span style="font-size: 1.9rem; line-height: 1;">📨</span>
+                                        <div>
+                                            <div style="display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
+                                                <strong style="color: #1E3A8A; font-size: 0.98rem;">Machote de Contrato y Oferta Vigente para Enviar por Correo</strong>
+                                                <span class="badge-tag" style="background: #2563EB; color: white; font-size: 0.72rem; padding: 2px 7px; margin: 0;">Listo para prospecto nuevo</span>
+                                            </div>
+                                            <p style="margin: 0.3rem 0 0 0; font-size: 0.82rem; color: #334155; line-height: 1.45;">
+                                                Selecciona el perfil de oferta (<strong>Managua Cuota Fija</strong>, <strong>Managua Régimen General +15% IVA</strong> o <strong>Foráneo</strong>) para descargar el <strong>machote de contrato en blanco (.docx)</strong> y la <strong>tabla de actividades vigente (.xlsx)</strong> con las tarifas actuales que se pagan hoy.
+                                            </p>
+                                        </div>
+                                    </div>
+                                </div>
+                                <div class="prospect-docs-controls">
+                                    <div style="flex: 1; min-width: 280px;">
+                                        <label for="prospect-offer-profile" style="display: block; font-size: 0.78rem; font-weight: 700; color: #1E3A8A; margin-bottom: 0.25rem;">Tipo de Oferta / Perfil de Referencia:</label>
+                                        <select id="prospect-offer-profile" class="custom-select" style="width: 100%; font-size: 0.84rem; font-weight: 600;">
+                                            <option value="MANAGUA_CUOTA_FIJA">🏙️ Managua — Tipo 1: Cuota Fija (Ref. Global Air · Sin IVA)</option>
+                                            <option value="MANAGUA_REGIMEN_GENERAL">🏛️ Managua — Tipo 2: Régimen General +15% IVA (Ref. Energy System)</option>
+                                            <option value="FORANEO">🗺️ Foráneo / Departamentos (Ref. Bajo Cero)</option>
+                                        </select>
+                                        <div id="prospect-offer-summary" class="prospect-offer-summary">Cargando resumen de oferta vigente...</div>
+                                    </div>
+                                    <div class="prospect-docs-actions">
+                                        <button type="button" id="btn-download-machote-contract" class="btn btn-primary" style="background: #1D4ED8; border-color: #1D4ED8; font-weight: 600; font-size: 0.82rem; padding: 0.5rem 0.9rem; display: inline-flex; align-items: center; gap: 0.35rem;" title="Descargar machote de contrato oficial SINSA en Word (.docx) en blanco con Anexo I de oferta vigente">
+                                            <span>📜</span> Machote Contrato (.docx)
+                                        </button>
+                                        <button type="button" id="btn-download-current-offer-excel" class="btn btn-outline" style="border-color: #059669; color: #059669; font-weight: 600; font-size: 0.82rem; padding: 0.5rem 0.9rem; display: inline-flex; align-items: center; gap: 0.35rem;" title="Descargar tabla de actividades y tarifas vigentes en Excel (.xlsx)">
+                                            <span>📊</span> Oferta Vigente (.xlsx)
+                                        </button>
+                                        <button type="button" id="btn-download-prospect-bundle" class="btn btn-primary" style="background: #00A859; border-color: #00A859; font-weight: 600; font-size: 0.82rem; padding: 0.5rem 0.9rem; display: inline-flex; align-items: center; gap: 0.35rem;" title="Descargar los 3 archivos juntos: Kit de Alta (.docx) + Machote de Contrato (.docx) + Oferta Vigente (.xlsx)">
+                                            <span>📦</span> Descargar Todo
+                                        </button>
+                                        <button type="button" id="btn-open-prospect-email" class="btn btn-outline" style="border-color: #475569; color: #334155; font-weight: 600; font-size: 0.82rem; padding: 0.5rem 0.85rem; display: inline-flex; align-items: center; gap: 0.35rem;" title="Abrir borrador de correo con asunto y texto listos para adjuntar los archivos">
+                                            <span>✉️</span> Preparar Correo
+                                        </button>
+                                    </div>
+                                </div>
+                            </div>
                             
                             <div class="form-grid">
                                 <div class="form-group span-2">

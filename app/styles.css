@@ -2873,6 +2873,66 @@ body {
     border-top: 1px dashed var(--glass-border);
 }
 
+/* Panel de Machote de Contrato y Oferta Vigente para Enviar por Correo */
+.prospect-docs-box {
+    background: linear-gradient(135deg, #EFF6FF 0%, #F0FDF4 100%);
+    border: 1px solid #BFDBFE;
+    border-left: 5px solid #2563EB;
+    border-radius: 10px;
+    padding: 1.05rem 1.35rem;
+    margin-bottom: 1.5rem;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
+}
+
+.prospect-docs-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.85rem;
+}
+
+.prospect-docs-controls {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 0.9rem;
+    flex-wrap: wrap;
+}
+
+.prospect-docs-actions {
+    display: flex;
+    gap: 0.45rem;
+    align-items: center;
+    flex-wrap: wrap;
+}
+
+.prospect-offer-summary {
+    margin-top: 0.35rem;
+    font-size: 0.77rem;
+    font-weight: 600;
+    color: #065F46;
+}
+
+[data-theme="dark"] .prospect-docs-box {
+    background: linear-gradient(135deg, rgba(37, 99, 235, 0.14) 0%, rgba(16, 185, 129, 0.1) 100%);
+    border-color: rgba(96, 165, 250, 0.35);
+    border-left-color: #3B82F6;
+}
+
+[data-theme="dark"] .prospect-docs-box strong {
+    color: #BFDBFE;
+}
+
+[data-theme="dark"] .prospect-docs-box p {
+    color: #CBD5E1 !important;
+}
+
+[data-theme="dark"] .prospect-offer-summary {
+    color: #6EE7B7;
+}
+
 
 
 

@@ -1696,6 +1696,7 @@ function syncProviderContractTariffs(rawProvName, tList, fuelRate = null, create
     saveAndRefresh();
     updateProviderPricesTable();
     renderTable();
+    if (typeof updateProspectOfferSummaryUI === 'function') updateProspectOfferSummaryUI();
     debouncedSaveWorkspaceState();
     return normName;
 }
@@ -5639,6 +5640,7 @@ async function loadProveedoresRegistrados() {
     calculateAndRenderSummary();
     updateProviderPricesTable();
     renderDirectory();
+    if (typeof updateProspectOfferSummaryUI === 'function') updateProspectOfferSummaryUI();
 }
 
 // Inicialización de Eventos del Módulo
@@ -6177,6 +6179,26 @@ function setupWizardAutosaveListeners() {
     document.getElementById('btn-download-kit-excel')?.addEventListener('click', () => downloadProviderOnboardingKitExcel(true));
     document.getElementById('btn-download-kit-blank')?.addEventListener('click', () => downloadProviderOnboardingKitDocx(false));
     document.getElementById('btn-download-kit-step2')?.addEventListener('click', () => downloadProviderOnboardingKitDocx(true));
+
+    // Botones de Machote de Contrato + Oferta Vigente para Enviar por Correo
+    document.getElementById('prospect-offer-profile')?.addEventListener('change', updateProspectOfferSummaryUI);
+    document.getElementById('btn-download-machote-contract')?.addEventListener('click', () => {
+        const profileId = document.getElementById('prospect-offer-profile')?.value || 'MANAGUA_CUOTA_FIJA';
+        downloadMachoteContractDocx(profileId);
+    });
+    document.getElementById('btn-download-current-offer-excel')?.addEventListener('click', () => {
+        const profileId = document.getElementById('prospect-offer-profile')?.value || 'MANAGUA_CUOTA_FIJA';
+        downloadCurrentOfferExcel(profileId);
+    });
+    document.getElementById('btn-download-prospect-bundle')?.addEventListener('click', () => {
+        const profileId = document.getElementById('prospect-offer-profile')?.value || 'MANAGUA_CUOTA_FIJA';
+        downloadProspectEmailBundle(profileId);
+    });
+    document.getElementById('btn-open-prospect-email')?.addEventListener('click', () => {
+        const profileId = document.getElementById('prospect-offer-profile')?.value || 'MANAGUA_CUOTA_FIJA';
+        openProspectEmailDraft(profileId);
+    });
+    updateProspectOfferSummaryUI();
 
     // Botones del Banner de Borrador Activo
     document.getElementById('btn-draft-resume')?.addEventListener('click', () => {
@@ -6823,30 +6845,280 @@ function renderWizardTariffTable() {
     });
 }
 
-// Descargar plantilla Excel oficial de oferta de actividades para contratistas
-function downloadContractorExcelTemplate() {
-    const wsData = [
-        ["CÓDIGO RMS", "DESCRIPCIÓN DE LA ACTIVIDAD", "TARIFA PACTADA (C$)"],
-        ["101026007", "INSTALACION AIRE ACONDICIONADO DE 12-24 MIL BTU", 2563.40],
-        ["101025389", "VISITA A DOMICILIO EN CONCEPTO DE DIAGNOSTICO", 256.34],
-        ["145518214", "VISITA WHATSAPP PARA FUTURA INSTALACION DE AIRE ACONDICIONADO", 200.00],
-        ["130196460", "INSTALACION DE PUNTO ELECTRICO", 700.00],
-        ["130196451", "DESINTALACION DE AIRE ACONDICIONADO >24 MIL BTU", 800.00],
-        ["137301040", "DESINSTALACION DE AIRE 12-18-24 MIL BTU", 400.00],
-        ["101026023", "MANTENIMIENTO PREVENTIVO AIRE ACONDICIONADO", 750.00],
-        ["101026031", "MANTENIMIENTO GENERAL DE AIRE ACONDICIONADO", 1800.00],
-        ["", "TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD", 12.00]
+// Perfiles Oficiales de Oferta Vigente y Machote de Contrato para Nuevos Proveedores
+const PROSPECT_OFFER_PROFILES = {
+    MANAGUA_CUOTA_FIJA: {
+        id: 'MANAGUA_CUOTA_FIJA',
+        label: 'Managua — Tipo 1: Cuota Fija (Sin IVA)',
+        shortFileTag: 'MANAGUA_CUOTA_FIJA',
+        refProvider: 'GLOBAL AIR',
+        contractVariant: 'MANAGUA',
+        tipoCobertura: 'MANAGUA',
+        regimen: 'Régimen de Cuota Fija',
+        appliesIVA: false
+    },
+    MANAGUA_REGIMEN_GENERAL: {
+        id: 'MANAGUA_REGIMEN_GENERAL',
+        label: 'Managua — Tipo 2: Régimen General (+15% IVA)',
+        shortFileTag: 'MANAGUA_REGIMEN_GENERAL',
+        refProvider: 'ENERGY SYSTEM',
+        contractVariant: 'MANAGUA',
+        tipoCobertura: 'MANAGUA',
+        regimen: 'Régimen General',
+        appliesIVA: true
+    },
+    FORANEO: {
+        id: 'FORANEO',
+        label: 'Foráneo / Departamentos',
+        shortFileTag: 'FORANEO',
+        refProvider: 'BAJO CERO',
+        contractVariant: 'FORANEO',
+        tipoCobertura: 'FORANEO',
+        regimen: 'Régimen General',
+        appliesIVA: true
+    }
+};
+
+function getProspectOfferProfileData(profileId) {
+    const profile = PROSPECT_OFFER_PROFILES[profileId] || PROSPECT_OFFER_PROFILES.MANAGUA_CUOTA_FIJA;
+    const rec = typeof getProviderRecordByName === 'function' ? getProviderRecordByName(profile.refProvider) : null;
+    let tarifas = [];
+
+    if (rec && Array.isArray(rec.tarifas) && rec.tarifas.length > 0) {
+        tarifas = rec.tarifas
+            .filter(t => t && t.descripcion && t.descripcion.trim())
+            .map(t => ({
+                rms: (t.rms || '').trim(),
+                descripcion: t.descripcion.trim(),
+                tarifa: parseFloat(t.tarifa) || 0
+            }));
+    } else {
+        const offerMap = typeof getProviderPricesMap === 'function' ? getProviderPricesMap(profile.refProvider) : null;
+        if (offerMap) {
+            tarifas = Object.keys(offerMap).map(desc => ({
+                rms: '',
+                descripcion: desc.trim(),
+                tarifa: parseFloat(offerMap[desc]) || 0
+            }));
+        }
+    }
+
+    const fuelRate = typeof getProviderFuelRate === 'function' ? getProviderFuelRate(profile.refProvider) : 0;
+    return {
+        ...profile,
+        tarifas,
+        fuelRate: Number(fuelRate) || 0
+    };
+}
+
+function updateProspectOfferSummaryUI() {
+    const sel = document.getElementById('prospect-offer-profile');
+    const summaryEl = document.getElementById('prospect-offer-summary');
+    if (!summaryEl) return;
+
+    const profileId = sel?.value || 'MANAGUA_CUOTA_FIJA';
+    const prof = getProspectOfferProfileData(profileId);
+    const fuelText = prof.fuelRate > 0 ? `Combustible: ${formatMoneyNIO(prof.fuelRate)}/km` : 'Combustible: Según cobertura / geocerca';
+    const taxText = prof.appliesIVA ? 'Régimen General (+15% IVA)' : 'Cuota Fija (Sin IVA)';
+    summaryEl.textContent = `Ref. ${prof.refProvider} · ${prof.tarifas.length} actividades vigentes · ${fuelText} · ${taxText}`;
+}
+
+function roundMoney2(val) {
+    return Math.round((Number(val) || 0) * 100) / 100;
+}
+
+// Descargar Tabla de Actividades y Oferta Vigente (.xlsx) según perfil seleccionado
+function downloadCurrentOfferExcel(profileId) {
+    if (typeof XLSX === 'undefined') {
+        alert("⚠️ Librería Excel (XLSX) no disponible aún. Espera un momento e intenta de nuevo.");
+        return;
+    }
+
+    const prof = getProspectOfferProfileData(profileId);
+    if (!prof.tarifas || prof.tarifas.length === 0) {
+        alert(`⚠️ No se encontraron tarifas vigentes para el proveedor de referencia "${prof.refProvider}".`);
+        return;
+    }
+
+    const dateStr = new Date().toLocaleDateString('es-NI');
+    const headerRows = [
+        ["TABLA DE ACTIVIDADES Y OFERTA VIGENTE - MAESTROS SINSA"],
+        ["MODALIDAD / PERFIL:", prof.label],
+        ["RÉGIMEN FISCAL DE REFERENCIA:", prof.appliesIVA ? "Régimen General (Tarifas + 15% IVA)" : "Régimen de Cuota Fija (Exento de IVA)"],
+        ["COBERTURA:", prof.tipoCobertura, "FECHA DE EMISIÓN:", dateStr],
+        ["NOTA:", "Tarifas vigentes de referencia SINSA para revisión y conformidad del nuevo contratista."],
+        []
     ];
 
+    const tableHeader = prof.appliesIVA
+        ? ["ITEM", "CÓDIGO RMS", "DESCRIPCIÓN DE LA ACTIVIDAD", "TARIFA BASE SIN IVA (C$)", "IVA 15% (C$)", "TOTAL CON IVA (C$)"]
+        : ["ITEM", "CÓDIGO RMS", "DESCRIPCIÓN DE LA ACTIVIDAD", "TARIFA VIGENTE (C$)"];
+
+    const dataRows = prof.tarifas.map((item, i) => {
+        const base = roundMoney2(item.tarifa);
+        if (prof.appliesIVA) {
+            const iva = roundMoney2(base * IVA_RATE);
+            return [i + 1, item.rms || "", item.descripcion || "", base, iva, roundMoney2(base + iva)];
+        }
+        return [i + 1, item.rms || "", item.descripcion || "", base];
+    });
+
+    const fuelLabel = prof.fuelRate > 0
+        ? (prof.contractVariant === 'FORANEO'
+            ? "TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO URBANO"
+            : "TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD (14 KM MANAGUA)")
+        : "TARIFA DE COMBUSTIBLE POR KM FUERA DE GEOCERCA (A definir según cobertura)";
+
+    const fuelBase = roundMoney2(prof.fuelRate);
+    const fuelRow = prof.appliesIVA
+        ? ["-", "COMBUSTIBLE", fuelLabel, fuelBase, roundMoney2(fuelBase * IVA_RATE), roundMoney2(fuelBase * (1 + IVA_RATE))]
+        : ["-", "COMBUSTIBLE", fuelLabel, fuelBase];
+
+    const wsData = [...headerRows, tableHeader, ...dataRows, [], fuelRow];
     const ws = XLSX.utils.aoa_to_sheet(wsData);
-    ws['!cols'] = [
-        { wch: 18 },
-        { wch: 65 },
-        { wch: 24 }
-    ];
+    ws['!cols'] = prof.appliesIVA
+        ? [{ wch: 8 }, { wch: 16 }, { wch: 62 }, { wch: 24 }, { wch: 16 }, { wch: 20 }]
+        : [{ wch: 8 }, { wch: 16 }, { wch: 62 }, { wch: 24 }];
+
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Oferta Actividades");
-    XLSX.writeFile(wb, "PLANTILLA_ACTIVIDADES_CONTRATISTA_MAESTROS.xlsx");
+    XLSX.utils.book_append_sheet(wb, ws, "Oferta Vigente");
+    XLSX.writeFile(wb, `OFERTA_VIGENTE_SINSA_${prof.shortFileTag}.xlsx`);
+}
+
+function buildMachoteContractData(profileId) {
+    const prof = getProspectOfferProfileData(profileId);
+    return {
+        isMachote: true,
+        machoteProfileLabel: prof.label,
+        contract_variant: prof.contractVariant,
+        tipo_cobertura: prof.tipoCobertura,
+        regimen: prof.regimen,
+        nombre_representante: '[PENDIENTE: NOMBRE DEL TITULAR / REPRESENTANTE LEGAL]',
+        nombre_comercial: '[PENDIENTE: NOMBRE COMERCIAL O RAZÓN SOCIAL]',
+        cedula: '[PENDIENTE: CÉDULA DE IDENTIDAD]',
+        ruc: '[PENDIENTE: NÚMERO RUC]',
+        estado_civil: '[estado civil]',
+        profesion: '[profesión u oficio]',
+        domicilio: '[ciudad / domicilio]',
+        base_operativa: prof.contractVariant === 'FORANEO' ? '[CIUDAD / BASE OPERATIVA]' : 'Managua',
+        banco: '[BANCO]',
+        cuenta_bancaria: '[PENDIENTE: NÚMERO DE CUENTA]',
+        titular_cuenta: '[PENDIENTE: TITULAR DE LA CUENTA]',
+        direccion: '[PENDIENTE: DIRECCIÓN DEL PROVEEDOR]',
+        telefono: '[PENDIENTE: TELÉFONO]',
+        correo: '[PENDIENTE: CORREO ELECTRÓNICO]',
+        dia: '___',
+        mes: '____________',
+        anio: new Date().getFullYear(),
+        tarifa_combustible: prof.fuelRate,
+        geocerca_modalidad: 'RADIO_KM',
+        geocerca_km: 14,
+        geocerca_data: null,
+        consignacion_activa: false,
+        materiales: [],
+        tarifas: prof.tarifas,
+        condicion_pago: 'SEMANAL',
+        garantia_instalacion: 12,
+        garantia_mantenimiento: '30',
+        politica_uniformes: 'SINSA_OBLIGATORIO'
+    };
+}
+
+// Descargar Machote de Contrato Oficial (.docx) en blanco con Anexo I de oferta vigente
+async function downloadMachoteContractDocx(profileId) {
+    const prof = getProspectOfferProfileData(profileId);
+    const machoteData = buildMachoteContractData(profileId);
+    const fileName = `MACHOTE_CONTRATO_SINSA_${prof.shortFileTag}.docx`;
+    const btn = document.getElementById('btn-download-machote-contract');
+    const origHTML = btn ? btn.innerHTML : '';
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '⏳ Generando machote...';
+    }
+
+    try {
+        if (window.docx) {
+            const blob = await buildDocxFromContractData(machoteData);
+            if (blob && blob.size > 2000) {
+                saveBlobAsFile(blob, fileName);
+                return;
+            }
+        }
+        downloadWordMLContract(machoteData);
+    } catch (err) {
+        console.error("Error al generar machote de contrato:", err);
+        alert("Ocurrió un inconveniente al generar el machote de contrato: " + (err.message || err));
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHTML;
+        }
+    }
+}
+
+// Descargar los 3 documentos juntos para enviar por correo
+async function downloadProspectEmailBundle(profileId) {
+    const btn = document.getElementById('btn-download-prospect-bundle');
+    const origHTML = btn ? btn.innerHTML : '';
+    const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '⏳ Preparando paquete...';
+    }
+
+    try {
+        await downloadProviderOnboardingKitDocx(false);
+        await sleep(450);
+        await downloadMachoteContractDocx(profileId);
+        await sleep(450);
+        downloadCurrentOfferExcel(profileId);
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = origHTML;
+        }
+    }
+}
+
+// Abrir borrador de correo con asunto y texto listos para adjuntar los 3 documentos
+function openProspectEmailDraft(profileId) {
+    const prof = getProspectOfferProfileData(profileId);
+    const subject = `Documentación para Vinculación de Nuevo Proveedor de Servicios — SINSA (${prof.label})`;
+    const bodyLines = [
+        'Estimado(a) proveedor,',
+        '',
+        'Es un gusto saludarle. Como parte del proceso de vinculación para nuevos contratistas de servicios de instalación y mantenimiento de SINSA, adjuntamos la siguiente documentación para su revisión y llenado:',
+        '',
+        '1. Kit de Alta y Checklist de Requisitos Documentales (10.F.S01.0006 .docx) — completar y devolver junto con los documentos legales correspondientes.',
+        `2. Machote de Contrato de Servicios (.docx) — modalidad ${prof.label}, para su lectura y revisión previa.`,
+        `3. Tabla de Actividades y Oferta Vigente (.xlsx) — tarifas de referencia actuales (${prof.appliesIVA ? 'Régimen General, se desglosa IVA 15%' : 'Régimen de Cuota Fija, sin IVA'}).`,
+        '',
+        'Agradecemos nos envíe la documentación completada y su confirmación de conformidad con los términos y tarifas indicados.',
+        '',
+        'Saludos cordiales,',
+        'Centro de Servicios — SINSA'
+    ];
+    const mailtoUrl = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyLines.join('\r\n'))}`;
+    const a = document.createElement('a');
+    a.href = mailtoUrl;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+}
+
+// Descargar plantilla Excel oficial de oferta de actividades para contratistas (usa el perfil vigente del formulario)
+function downloadContractorExcelTemplate() {
+    const cob = document.getElementById('wiz-tipo-cobertura')?.value || 'MANAGUA';
+    const reg = document.getElementById('wiz-regimen')?.value || 'Régimen de Cuota Fija';
+    let profileId = 'MANAGUA_CUOTA_FIJA';
+    if (cob === 'FORANEO') {
+        profileId = 'FORANEO';
+    } else if (String(reg).toUpperCase().includes('GENERAL') || String(reg).toUpperCase().includes('NORMAL')) {
+        profileId = 'MANAGUA_REGIMEN_GENERAL';
+    }
+    downloadCurrentOfferExcel(profileId);
 }
 
 // Descargar la tabla de actividades pactadas actualmente configurada en el Paso 3
@@ -8529,7 +8801,9 @@ async function buildDocxFromContractData(data) {
     const nomRep = (data.nombre_representante || data.nombre || 'REPRESENTANTE LEGAL').toUpperCase();
     const nomCom = (data.nombre_comercial || data.nombre || 'CONTRATISTA').toUpperCase();
     const cedula = data.cedula ? data.cedula.trim() : '[PENDIENTE: CÉDULA]';
-    const ruc = data.ruc && data.ruc.trim() ? ' y cédula RUC: ' + data.ruc.trim() : '';
+    const ruc = data.ruc && data.ruc.trim()
+        ? (data.ruc.trim().startsWith('[') ? ', con número RUC: ' + data.ruc.trim() : ' y cédula RUC: ' + data.ruc.trim())
+        : '';
     const estCivil = (data.estado_civil || 'soltero').toLowerCase();
     const prof = (data.profesion || 'técnico').toLowerCase();
     const dom = data.domicilio || 'la ciudad de Managua';
@@ -8603,16 +8877,21 @@ async function buildDocxFromContractData(data) {
         })
     ];
 
+    const isMachote = !!data.isMachote;
     const isForaneo = (data.contract_variant === 'FORANEO');
-    const hasConsignacion = (isForaneo && data.consignacion_activa);
+    const hasConsignacion = (!isMachote && isForaneo && data.consignacion_activa);
     const matTotals = calculateConsignacionTotalsFromList(data.materiales);
-    let geoData = (typeof currentGeocercaData !== 'undefined' && currentGeocercaData && currentGeocercaData.zones && currentGeocercaData.zones.length > 0)
-        ? currentGeocercaData
-        : (data.geocerca_data && data.geocerca_data.zones && data.geocerca_data.zones.length > 0)
-            ? data.geocerca_data
-            : (typeof proveedoresRegistrados !== 'undefined' && Array.isArray(proveedoresRegistrados) && proveedoresRegistrados.find(p => areProviderNamesEqual(p.nombre_comercial || p.nombre || '', data.nombre_comercial || data.nombre || ''))?.geocerca_data)
-                || null;
-    const isPoligono = (data.geocerca_modalidad === 'MAPA_POLIGONO' || (isForaneo && (!data.geocerca_modalidad || data.geocerca_modalidad === 'MAPA_POLIGONO')) || (geoData && geoData.zones && geoData.zones.length > 0));
+    let geoData = isMachote
+        ? null
+        : ((typeof currentGeocercaData !== 'undefined' && currentGeocercaData && currentGeocercaData.zones && currentGeocercaData.zones.length > 0)
+            ? currentGeocercaData
+            : (data.geocerca_data && data.geocerca_data.zones && data.geocerca_data.zones.length > 0)
+                ? data.geocerca_data
+                : (typeof proveedoresRegistrados !== 'undefined' && Array.isArray(proveedoresRegistrados) && proveedoresRegistrados.find(p => areProviderNamesEqual(p.nombre_comercial || p.nombre || '', data.nombre_comercial || data.nombre || ''))?.geocerca_data)
+                    || null);
+    const isPoligono = isMachote
+        ? false
+        : (data.geocerca_modalidad === 'MAPA_POLIGONO' || (isForaneo && (!data.geocerca_modalidad || data.geocerca_modalidad === 'MAPA_POLIGONO')) || (geoData && geoData.zones && geoData.zones.length > 0));
 
     const sigBorderNone = {
         top: { style: BorderStyle.NONE, size: 0, color: 'auto' },
@@ -8723,8 +9002,16 @@ async function buildDocxFromContractData(data) {
         });
     }
 
-    // Banner en encabezado si es propuesta foránea
-    if (isForaneo) {
+    // Banner en encabezado si es machote o propuesta foránea
+    if (isMachote) {
+        sectionsChildren.push(new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { after: 120 },
+            children: [
+                new TextRun({ text: 'MACHOTE DE CONTRATO PARA REVISIÓN DE NUEVO PROVEEDOR — ' + (data.machoteProfileLabel || '').toUpperCase(), bold: true, size: 18, font, color: '065F46' })
+            ]
+        }));
+    } else if (isForaneo) {
         sectionsChildren.push(new Paragraph({
             alignment: AlignmentType.CENTER,
             spacing: { after: 120 },
@@ -8968,12 +9255,15 @@ async function buildDocxFromContractData(data) {
     sectionsChildren.push(createDocxSignatureTable(false, false));
 
     // Salto de página para el Anexo I (Garantizado en UNA SOLA PÁGINA)
+    const annexTitleText = isMachote
+        ? 'ANEXO I: TABLA DE OFERTA VIGENTE Y TARIFAS DE SERVICIOS (' + (data.machoteProfileLabel || 'REFERENCIA SINSA').toUpperCase() + ')'
+        : 'ANEXO I: TABLA DE OFERTA Y TARIFAS DE SERVICIOS - ' + nomCom;
     sectionsChildren.push(new Paragraph({
         pageBreakBefore: true,
         alignment: AlignmentType.CENTER,
         spacing: { before: 100, after: 60 },
         children: [
-            new TextRun({ text: 'ANEXO I: TABLA DE OFERTA Y TARIFAS DE SERVICIOS - ' + nomCom, bold: true, size: 20, font })
+            new TextRun({ text: annexTitleText, bold: true, size: 20, font })
         ]
     }));
 
@@ -11587,7 +11877,9 @@ function downloadWordMLContract(data) {
     const nomRep = (data.nombre_representante || data.nombre || 'REPRESENTANTE LEGAL').toUpperCase();
     const nomCom = (data.nombre_comercial || data.nombre || 'CONTRATISTA').toUpperCase();
     const cedula = data.cedula ? data.cedula.trim() : '[PENDIENTE: CÉDULA]';
-    const ruc = data.ruc && data.ruc.trim() ? ' y cédula RUC: ' + data.ruc.trim() : '';
+    const ruc = data.ruc && data.ruc.trim()
+        ? (data.ruc.trim().startsWith('[') ? ', con número RUC: ' + data.ruc.trim() : ' y cédula RUC: ' + data.ruc.trim())
+        : '';
     const estCivil = (data.estado_civil || 'soltero').toLowerCase();
     const prof = (data.profesion || 'técnico').toLowerCase();
     const dom = data.domicilio || (isForaneo ? data.base_operativa : 'la ciudad de Managua');
