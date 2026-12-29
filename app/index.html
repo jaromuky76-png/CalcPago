@@ -8,6 +8,8 @@
     <link rel="stylesheet" href="styles.css">
     <!-- SheetJS for Excel parsing -->
     <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <!-- ExcelJS for minimalist styled Excel (.xlsx) exports -->
+    <script src="https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js"></script>
     <!-- jsPDF and AutoTable for PDF Generation -->
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.5.31/jspdf.plugin.autotable.min.js"></script>
@@ -394,18 +396,18 @@
                                                 <span class="badge-tag" style="background: #2563EB; color: white; font-size: 0.72rem; padding: 2px 7px; margin: 0;">Listo para prospecto nuevo</span>
                                             </div>
                                             <p style="margin: 0.3rem 0 0 0; font-size: 0.82rem; color: #334155; line-height: 1.45;">
-                                                Selecciona el perfil de oferta (<strong>Managua Cuota Fija</strong>, <strong>Managua Régimen General +15% IVA</strong> o <strong>Foráneo</strong>) para descargar el <strong>machote de contrato en blanco (.docx)</strong> y la <strong>tabla de actividades vigente (.xlsx)</strong> con las tarifas actuales que se pagan hoy.
+                                                Elige internamente qué tabla de tarifas deseas ofrecer (<strong>Tipo 1</strong>, <strong>Tipo 2</strong> o <strong>Foráneo</strong>). Los archivos descargables se generan en formato minimalista, <strong>sin mencionar tipo, modalidad, régimen ni código RMS</strong>, y con todos los precios en Córdobas (<strong>C$</strong>) <strong>antes de impuestos</strong>.
                                             </p>
                                         </div>
                                     </div>
                                 </div>
                                 <div class="prospect-docs-controls">
                                     <div style="flex: 1; min-width: 280px;">
-                                        <label for="prospect-offer-profile" style="display: block; font-size: 0.78rem; font-weight: 700; color: #1E3A8A; margin-bottom: 0.25rem;">Tipo de Oferta / Perfil de Referencia:</label>
+                                        <label for="prospect-offer-profile" style="display: block; font-size: 0.78rem; font-weight: 700; color: #1E3A8A; margin-bottom: 0.25rem;">Selección interna de tarifas a ofrecer (no aparece en los archivos):</label>
                                         <select id="prospect-offer-profile" class="custom-select" style="width: 100%; font-size: 0.84rem; font-weight: 600;">
-                                            <option value="MANAGUA_CUOTA_FIJA">🏙️ Managua — Tipo 1: Cuota Fija (Ref. Global Air · Sin IVA)</option>
-                                            <option value="MANAGUA_REGIMEN_GENERAL">🏛️ Managua — Tipo 2: Régimen General +15% IVA (Ref. Energy System)</option>
-                                            <option value="FORANEO">🗺️ Foráneo / Departamentos (Ref. Bajo Cero)</option>
+                                            <option value="MANAGUA_CUOTA_FIJA">Tipo 1 — Tarifas Global Air (Managua)</option>
+                                            <option value="MANAGUA_REGIMEN_GENERAL">Tipo 2 — Tarifas Energy System (Managua)</option>
+                                            <option value="FORANEO">Foráneo — Tarifas Bajo Cero (Departamentos)</option>
                                         </select>
                                         <div id="prospect-offer-summary" class="prospect-offer-summary">Cargando resumen de oferta vigente...</div>
                                     </div>

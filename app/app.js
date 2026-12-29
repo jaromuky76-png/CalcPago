@@ -6849,43 +6849,38 @@ function renderWizardTariffTable() {
 const PROSPECT_OFFER_PROFILES = {
     MANAGUA_CUOTA_FIJA: {
         id: 'MANAGUA_CUOTA_FIJA',
-        label: 'Managua — Tipo 1: Cuota Fija (Sin IVA)',
-        shortFileTag: 'MANAGUA_CUOTA_FIJA',
+        label: 'Tipo 1 — Tarifas Global Air (Managua)',
         refProvider: 'GLOBAL AIR',
         contractVariant: 'MANAGUA',
-        tipoCobertura: 'MANAGUA',
-        regimen: 'Régimen de Cuota Fija',
-        appliesIVA: false
+        tipoCobertura: 'MANAGUA'
     },
     MANAGUA_REGIMEN_GENERAL: {
         id: 'MANAGUA_REGIMEN_GENERAL',
-        label: 'Managua — Tipo 2: Régimen General (+15% IVA)',
-        shortFileTag: 'MANAGUA_REGIMEN_GENERAL',
+        label: 'Tipo 2 — Tarifas Energy System (Managua)',
         refProvider: 'ENERGY SYSTEM',
         contractVariant: 'MANAGUA',
-        tipoCobertura: 'MANAGUA',
-        regimen: 'Régimen General',
-        appliesIVA: true
+        tipoCobertura: 'MANAGUA'
     },
     FORANEO: {
         id: 'FORANEO',
-        label: 'Foráneo / Departamentos',
-        shortFileTag: 'FORANEO',
+        label: 'Foráneo — Tarifas Bajo Cero (Departamentos)',
         refProvider: 'BAJO CERO',
         contractVariant: 'FORANEO',
-        tipoCobertura: 'FORANEO',
-        regimen: 'Régimen General',
-        appliesIVA: true
+        tipoCobertura: 'FORANEO'
     }
 };
+
+function isFuelActivityDesc(desc) {
+    return /COMBUSTIBLE|CUMBUSTIBLE|TRANSPORTE|KM\s+FUERA/i.test(String(desc || ''));
+}
 
 function getProspectOfferProfileData(profileId) {
     const profile = PROSPECT_OFFER_PROFILES[profileId] || PROSPECT_OFFER_PROFILES.MANAGUA_CUOTA_FIJA;
     const rec = typeof getProviderRecordByName === 'function' ? getProviderRecordByName(profile.refProvider) : null;
-    let tarifas = [];
+    let rawTarifas = [];
 
     if (rec && Array.isArray(rec.tarifas) && rec.tarifas.length > 0) {
-        tarifas = rec.tarifas
+        rawTarifas = rec.tarifas
             .filter(t => t && t.descripcion && t.descripcion.trim())
             .map(t => ({
                 rms: (t.rms || '').trim(),
@@ -6895,7 +6890,7 @@ function getProspectOfferProfileData(profileId) {
     } else {
         const offerMap = typeof getProviderPricesMap === 'function' ? getProviderPricesMap(profile.refProvider) : null;
         if (offerMap) {
-            tarifas = Object.keys(offerMap).map(desc => ({
+            rawTarifas = Object.keys(offerMap).map(desc => ({
                 rms: '',
                 descripcion: desc.trim(),
                 tarifa: parseFloat(offerMap[desc]) || 0
@@ -6903,10 +6898,16 @@ function getProspectOfferProfileData(profileId) {
         }
     }
 
-    const fuelRate = typeof getProviderFuelRate === 'function' ? getProviderFuelRate(profile.refProvider) : 0;
+    const serviceTarifas = rawTarifas.filter(t => !isFuelActivityDesc(t.descripcion));
+    const embeddedFuelItem = rawTarifas.find(t => isFuelActivityDesc(t.descripcion));
+    const recFuelRate = typeof getProviderFuelRate === 'function' ? (Number(getProviderFuelRate(profile.refProvider)) || 0) : 0;
+    const fuelRate = (embeddedFuelItem && embeddedFuelItem.tarifa > 0)
+        ? embeddedFuelItem.tarifa
+        : recFuelRate;
+
     return {
         ...profile,
-        tarifas,
+        tarifas: serviceTarifas,
         fuelRate: Number(fuelRate) || 0
     };
 }
@@ -6918,81 +6919,207 @@ function updateProspectOfferSummaryUI() {
 
     const profileId = sel?.value || 'MANAGUA_CUOTA_FIJA';
     const prof = getProspectOfferProfileData(profileId);
-    const fuelText = prof.fuelRate > 0 ? `Combustible: ${formatMoneyNIO(prof.fuelRate)}/km` : 'Combustible: Según cobertura / geocerca';
-    const taxText = prof.appliesIVA ? 'Régimen General (+15% IVA)' : 'Cuota Fija (Sin IVA)';
-    summaryEl.textContent = `Ref. ${prof.refProvider} · ${prof.tarifas.length} actividades vigentes · ${fuelText} · ${taxText}`;
+    const fuelText = prof.fuelRate > 0 ? `Combustible: ${formatMoneyNIO(prof.fuelRate)}/km` : 'Combustible: No definido';
+    const firstAct = prof.tarifas[0];
+    const sampleText = firstAct
+        ? ` · Ej: Inst. ${formatMoneyNIO(firstAct.tarifa)}`
+        : '';
+    summaryEl.textContent = `Ref. interna: ${prof.refProvider} · ${prof.tarifas.length} actividades${sampleText} · ${fuelText} · Precios antes de impuestos (C$)`;
 }
 
 function roundMoney2(val) {
     return Math.round((Number(val) || 0) * 100) / 100;
 }
 
-// Descargar Tabla de Actividades y Oferta Vigente (.xlsx) según perfil seleccionado
-function downloadCurrentOfferExcel(profileId) {
-    if (typeof XLSX === 'undefined') {
-        alert("⚠️ Librería Excel (XLSX) no disponible aún. Espera un momento e intenta de nuevo.");
-        return;
-    }
+function formatCordobaUS(val) {
+    return 'C$' + (Number(val) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
 
+// Descargar Tabla de Actividades y Tarifas en Excel (.xlsx) minimalista, neutral y antes de impuestos
+async function downloadCurrentOfferExcel(profileId) {
     const prof = getProspectOfferProfileData(profileId);
     if (!prof.tarifas || prof.tarifas.length === 0) {
         alert(`⚠️ No se encontraron tarifas vigentes para el proveedor de referencia "${prof.refProvider}".`);
         return;
     }
 
-    const dateStr = new Date().toLocaleDateString('es-NI');
-    const headerRows = [
-        ["TABLA DE ACTIVIDADES Y OFERTA VIGENTE - MAESTROS SINSA"],
-        ["MODALIDAD / PERFIL:", prof.label],
-        ["RÉGIMEN FISCAL DE REFERENCIA:", prof.appliesIVA ? "Régimen General (Tarifas + 15% IVA)" : "Régimen de Cuota Fija (Exento de IVA)"],
-        ["COBERTURA:", prof.tipoCobertura, "FECHA DE EMISIÓN:", dateStr],
-        ["NOTA:", "Tarifas vigentes de referencia SINSA para revisión y conformidad del nuevo contratista."],
-        []
-    ];
+    const fileName = 'OFERTA_ACTIVIDADES_SINSA.xlsx';
+    const fuelLabel = prof.contractVariant === 'FORANEO'
+        ? 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO URBANO'
+        : 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD (14 KM)';
 
-    const tableHeader = prof.appliesIVA
-        ? ["ITEM", "CÓDIGO RMS", "DESCRIPCIÓN DE LA ACTIVIDAD", "TARIFA BASE SIN IVA (C$)", "IVA 15% (C$)", "TOTAL CON IVA (C$)"]
-        : ["ITEM", "CÓDIGO RMS", "DESCRIPCIÓN DE LA ACTIVIDAD", "TARIFA VIGENTE (C$)"];
+    if (typeof window.ExcelJS !== 'undefined') {
+        try {
+            const wb = new window.ExcelJS.Workbook();
+            wb.creator = 'SINSA';
+            wb.created = new Date();
 
-    const dataRows = prof.tarifas.map((item, i) => {
-        const base = roundMoney2(item.tarifa);
-        if (prof.appliesIVA) {
-            const iva = roundMoney2(base * IVA_RATE);
-            return [i + 1, item.rms || "", item.descripcion || "", base, iva, roundMoney2(base + iva)];
+            const ws = wb.addWorksheet('Oferta de Servicios', {
+                views: [{ showGridLines: false }]
+            });
+
+            ws.columns = [
+                { key: 'num', width: 9 },
+                { key: 'desc', width: 64 },
+                { key: 'price', width: 22 }
+            ];
+
+            // Row 1: Title Banner
+            ws.mergeCells('A1:C1');
+            const titleCell = ws.getCell('A1');
+            titleCell.value = 'TABLA DE ACTIVIDADES Y TARIFAS DE SERVICIOS — SINSA';
+            titleCell.font = { name: 'Calibri', size: 14, bold: true, color: { argb: 'FF064E3B' } };
+            titleCell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFECFDF5' } };
+            titleCell.alignment = { horizontal: 'center', vertical: 'middle' };
+            titleCell.border = { bottom: { style: 'medium', color: { argb: 'FF00A859' } } };
+            ws.getRow(1).height = 34;
+
+            // Row 2: Subtitle (pre-tax notice)
+            ws.mergeCells('A2:C2');
+            const subCell = ws.getCell('A2');
+            subCell.value = 'Valores expresados en Córdobas (C$) — Precios antes de impuestos';
+            subCell.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF475569' } };
+            subCell.alignment = { horizontal: 'center', vertical: 'middle' };
+            ws.getRow(2).height = 22;
+
+            // Row 3: Spacer
+            ws.getRow(3).height = 10;
+
+            // Row 4: Table Header
+            const headerRow = ws.getRow(4);
+            headerRow.values = ['N°', 'DESCRIPCIÓN DE LA ACTIVIDAD', 'TARIFA (C$)'];
+            headerRow.height = 26;
+            headerRow.eachCell((cell) => {
+                cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+                cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF00A859' } };
+                cell.alignment = { horizontal: 'center', vertical: 'middle' };
+                cell.border = {
+                    top: { style: 'thin', color: { argb: 'FF00A859' } },
+                    bottom: { style: 'thin', color: { argb: 'FF00A859' } },
+                    left: { style: 'thin', color: { argb: 'FF00A859' } },
+                    right: { style: 'thin', color: { argb: 'FF00A859' } }
+                };
+            });
+
+            // Activity Rows
+            let rowIdx = 5;
+            prof.tarifas.forEach((item, i) => {
+                const row = ws.getRow(rowIdx);
+                row.values = [i + 1, item.descripcion || '', roundMoney2(item.tarifa)];
+                row.height = 24;
+                const bgArgb = i % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+
+                const cNum = row.getCell(1);
+                cNum.font = { name: 'Calibri', size: 10, color: { argb: 'FF475569' } };
+                cNum.alignment = { horizontal: 'center', vertical: 'middle' };
+
+                const cDesc = row.getCell(2);
+                cDesc.font = { name: 'Calibri', size: 10, color: { argb: 'FF1E293B' } };
+                cDesc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+
+                const cPrice = row.getCell(3);
+                cPrice.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF065F46' } };
+                cPrice.numFmt = '"C$"#,##0.00';
+                cPrice.alignment = { horizontal: 'center', vertical: 'middle' };
+
+                [cNum, cDesc, cPrice].forEach(cell => {
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: bgArgb } };
+                    cell.border = {
+                        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+                        left: { style: 'hair', color: { argb: 'FFE2E8F0' } },
+                        right: { style: 'hair', color: { argb: 'FFE2E8F0' } }
+                    };
+                });
+                rowIdx++;
+            });
+
+            // Single Fuel Row (only if > 0)
+            if (prof.fuelRate > 0) {
+                const fRow = ws.getRow(rowIdx);
+                fRow.values = [prof.tarifas.length + 1, fuelLabel, roundMoney2(prof.fuelRate)];
+                fRow.height = 25;
+
+                const fNum = fRow.getCell(1);
+                fNum.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF064E3B' } };
+                fNum.alignment = { horizontal: 'center', vertical: 'middle' };
+
+                const fDesc = fRow.getCell(2);
+                fDesc.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF064E3B' } };
+                fDesc.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+
+                const fPrice = fRow.getCell(3);
+                fPrice.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF065F46' } };
+                fPrice.numFmt = '"C$"#,##0.00';
+                fPrice.alignment = { horizontal: 'center', vertical: 'middle' };
+
+                [fNum, fDesc, fPrice].forEach(cell => {
+                    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF0FDF4' } };
+                    cell.border = {
+                        top: { style: 'thin', color: { argb: 'FFA7F3D0' } },
+                        bottom: { style: 'medium', color: { argb: 'FF00A859' } },
+                        left: { style: 'hair', color: { argb: 'FFA7F3D0' } },
+                        right: { style: 'hair', color: { argb: 'FFA7F3D0' } }
+                    };
+                });
+                rowIdx++;
+            }
+
+            // Footer Note Row
+            ws.getRow(rowIdx).height = 10;
+            rowIdx++;
+            ws.mergeCells(`A${rowIdx}:C${rowIdx}`);
+            const footCell = ws.getCell(`A${rowIdx}`);
+            footCell.value = '* Nota: Todos los precios indicados están expresados en Córdobas (C$) y son valores antes de impuestos.';
+            footCell.font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF64748B' } };
+            footCell.alignment = { horizontal: 'center', vertical: 'middle' };
+            ws.getRow(rowIdx).height = 22;
+
+            // Print / Page Setup
+            ws.pageSetup = { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 1, horizontalCentered: true };
+
+            const buf = await wb.xlsx.writeBuffer();
+            const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+            saveBlobAsFile(blob, fileName);
+            return;
+        } catch (err) {
+            console.warn('ExcelJS no disponible o falló, usando fallback SheetJS:', err);
         }
-        return [i + 1, item.rms || "", item.descripcion || "", base];
-    });
+    }
 
-    const fuelLabel = prof.fuelRate > 0
-        ? (prof.contractVariant === 'FORANEO'
-            ? "TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO URBANO"
-            : "TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD (14 KM MANAGUA)")
-        : "TARIFA DE COMBUSTIBLE POR KM FUERA DE GEOCERCA (A definir según cobertura)";
+    // Fallback limpio con SheetJS si ExcelJS no cargó
+    if (typeof XLSX === 'undefined') {
+        alert("⚠️ Librería Excel no disponible aún. Espera un momento e intenta de nuevo.");
+        return;
+    }
 
-    const fuelBase = roundMoney2(prof.fuelRate);
-    const fuelRow = prof.appliesIVA
-        ? ["-", "COMBUSTIBLE", fuelLabel, fuelBase, roundMoney2(fuelBase * IVA_RATE), roundMoney2(fuelBase * (1 + IVA_RATE))]
-        : ["-", "COMBUSTIBLE", fuelLabel, fuelBase];
+    const wsData = [
+        ['TABLA DE ACTIVIDADES Y TARIFAS DE SERVICIOS — SINSA'],
+        ['Valores expresados en Córdobas (C$) — Precios antes de impuestos'],
+        [],
+        ['N°', 'DESCRIPCIÓN DE LA ACTIVIDAD', 'TARIFA (C$)'],
+        ...prof.tarifas.map((item, i) => [i + 1, item.descripcion || '', formatCordobaUS(item.tarifa)])
+    ];
+    if (prof.fuelRate > 0) {
+        wsData.push([prof.tarifas.length + 1, fuelLabel, formatCordobaUS(prof.fuelRate)]);
+    }
+    wsData.push([]);
+    wsData.push(['* Nota: Todos los precios indicados están expresados en Córdobas (C$) y son valores antes de impuestos.']);
 
-    const wsData = [...headerRows, tableHeader, ...dataRows, [], fuelRow];
     const ws = XLSX.utils.aoa_to_sheet(wsData);
-    ws['!cols'] = prof.appliesIVA
-        ? [{ wch: 8 }, { wch: 16 }, { wch: 62 }, { wch: 24 }, { wch: 16 }, { wch: 20 }]
-        : [{ wch: 8 }, { wch: 16 }, { wch: 62 }, { wch: 24 }];
-
+    ws['!cols'] = [{ wch: 9 }, { wch: 64 }, { wch: 22 }];
     const wb = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(wb, ws, "Oferta Vigente");
-    XLSX.writeFile(wb, `OFERTA_VIGENTE_SINSA_${prof.shortFileTag}.xlsx`);
+    XLSX.utils.book_append_sheet(wb, ws, 'Oferta de Servicios');
+    XLSX.writeFile(wb, fileName);
 }
 
 function buildMachoteContractData(profileId) {
     const prof = getProspectOfferProfileData(profileId);
     return {
         isMachote: true,
-        machoteProfileLabel: prof.label,
+        machoteProfileLabel: '',
         contract_variant: prof.contractVariant,
         tipo_cobertura: prof.tipoCobertura,
-        regimen: prof.regimen,
+        regimen: '[PENDIENTE: RÉGIMEN FISCAL]',
         nombre_representante: '[PENDIENTE: NOMBRE DEL TITULAR / REPRESENTANTE LEGAL]',
         nombre_comercial: '[PENDIENTE: NOMBRE COMERCIAL O RAZÓN SOCIAL]',
         cedula: '[PENDIENTE: CÉDULA DE IDENTIDAD]',
@@ -7024,11 +7151,10 @@ function buildMachoteContractData(profileId) {
     };
 }
 
-// Descargar Machote de Contrato Oficial (.docx) en blanco con Anexo I de oferta vigente
+// Descargar Machote de Contrato Oficial (.docx) en blanco con Anexo I neutral y antes de impuestos
 async function downloadMachoteContractDocx(profileId) {
-    const prof = getProspectOfferProfileData(profileId);
     const machoteData = buildMachoteContractData(profileId);
-    const fileName = `MACHOTE_CONTRATO_SINSA_${prof.shortFileTag}.docx`;
+    const fileName = 'MACHOTE_CONTRATO_SERVICIOS_SINSA.docx';
     const btn = document.getElementById('btn-download-machote-contract');
     const origHTML = btn ? btn.innerHTML : '';
 
@@ -7073,7 +7199,7 @@ async function downloadProspectEmailBundle(profileId) {
         await sleep(450);
         await downloadMachoteContractDocx(profileId);
         await sleep(450);
-        downloadCurrentOfferExcel(profileId);
+        await downloadCurrentOfferExcel(profileId);
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -7082,18 +7208,17 @@ async function downloadProspectEmailBundle(profileId) {
     }
 }
 
-// Abrir borrador de correo con asunto y texto listos para adjuntar los 3 documentos
-function openProspectEmailDraft(profileId) {
-    const prof = getProspectOfferProfileData(profileId);
-    const subject = `Documentación para Vinculación de Nuevo Proveedor de Servicios — SINSA (${prof.label})`;
+// Abrir borrador de correo neutral con asunto y texto listos para adjuntar los 3 documentos
+function openProspectEmailDraft() {
+    const subject = 'Documentación para Vinculación de Nuevo Proveedor de Servicios — SINSA';
     const bodyLines = [
         'Estimado(a) proveedor,',
         '',
         'Es un gusto saludarle. Como parte del proceso de vinculación para nuevos contratistas de servicios de instalación y mantenimiento de SINSA, adjuntamos la siguiente documentación para su revisión y llenado:',
         '',
         '1. Kit de Alta y Checklist de Requisitos Documentales (10.F.S01.0006 .docx) — completar y devolver junto con los documentos legales correspondientes.',
-        `2. Machote de Contrato de Servicios (.docx) — modalidad ${prof.label}, para su lectura y revisión previa.`,
-        `3. Tabla de Actividades y Oferta Vigente (.xlsx) — tarifas de referencia actuales (${prof.appliesIVA ? 'Régimen General, se desglosa IVA 15%' : 'Régimen de Cuota Fija, sin IVA'}).`,
+        '2. Machote de Contrato de Servicios (.docx) — para su lectura y revisión previa.',
+        '3. Tabla de Actividades y Tarifas de Servicios (.xlsx) — valores expresados en Córdobas (C$), antes de impuestos.',
         '',
         'Agradecemos nos envíe la documentación completada y su confirmación de conformidad con los términos y tarifas indicados.',
         '',
@@ -9008,7 +9133,7 @@ async function buildDocxFromContractData(data) {
             alignment: AlignmentType.CENTER,
             spacing: { after: 120 },
             children: [
-                new TextRun({ text: 'MACHOTE DE CONTRATO PARA REVISIÓN DE NUEVO PROVEEDOR — ' + (data.machoteProfileLabel || '').toUpperCase(), bold: true, size: 18, font, color: '065F46' })
+                new TextRun({ text: 'MACHOTE DE CONTRATO DE SERVICIOS — PARA REVISIÓN DE NUEVO PROVEEDOR', bold: true, size: 18, font, color: '065F46' })
             ]
         }));
     } else if (isForaneo) {
@@ -9256,26 +9381,67 @@ async function buildDocxFromContractData(data) {
 
     // Salto de página para el Anexo I (Garantizado en UNA SOLA PÁGINA)
     const annexTitleText = isMachote
-        ? 'ANEXO I: TABLA DE OFERTA VIGENTE Y TARIFAS DE SERVICIOS (' + (data.machoteProfileLabel || 'REFERENCIA SINSA').toUpperCase() + ')'
+        ? 'ANEXO I: TABLA DE ACTIVIDADES Y TARIFAS DE SERVICIOS'
         : 'ANEXO I: TABLA DE OFERTA Y TARIFAS DE SERVICIOS - ' + nomCom;
     sectionsChildren.push(new Paragraph({
         pageBreakBefore: true,
         alignment: AlignmentType.CENTER,
-        spacing: { before: 100, after: 60 },
+        spacing: { before: 100, after: isMachote ? 30 : 60 },
         children: [
             new TextRun({ text: annexTitleText, bold: true, size: 20, font })
         ]
     }));
 
-    // Tabla de Tarifas Anexo I con encabezados CODIGO, DESCRIPCION, PRECIO
-    const cellBorderSolid = {
+    if (isMachote) {
+        sectionsChildren.push(new Paragraph({
+            alignment: AlignmentType.CENTER,
+            spacing: { before: 0, after: 80 },
+            children: [
+                new TextRun({ text: 'Todos los valores están expresados en Córdobas (C$) — Precios antes de impuestos.', italics: true, size: 16, font, color: '475569' })
+            ]
+        }));
+    }
+
+    // Tabla de Tarifas Anexo I (minimalista sin código RMS cuando es machote)
+    const cellBorderSolid = isMachote ? {
+        top: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
+        bottom: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
+        left: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' },
+        right: { style: BorderStyle.SINGLE, size: 4, color: 'E2E8F0' }
+    } : {
         top: { style: BorderStyle.SINGLE, size: 4, color: 'CCCCCC' },
         bottom: { style: BorderStyle.SINGLE, size: 4, color: 'CCCCCC' },
         left: { style: BorderStyle.SINGLE, size: 4, color: 'CCCCCC' },
         right: { style: BorderStyle.SINGLE, size: 4, color: 'CCCCCC' }
     };
 
-    const tableHeaderRow = new TableRow({
+    const tableHeaderRow = isMachote ? new TableRow({
+        tableHeader: true,
+        cantSplit: true,
+        children: [
+            new TableCell({
+                width: { size: 10, type: WidthType.PERCENTAGE },
+                borders: cellBorderSolid,
+                shading: { fill: '00A859' },
+                margins: { top: 35, bottom: 35, left: 60, right: 60 },
+                children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: 'N°', bold: true, font, size: 16, color: 'FFFFFF' })] })]
+            }),
+            new TableCell({
+                width: { size: 68, type: WidthType.PERCENTAGE },
+                borders: cellBorderSolid,
+                shading: { fill: '00A859' },
+                margins: { top: 35, bottom: 35, left: 60, right: 60 },
+                children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: 'DESCRIPCIÓN DE LA ACTIVIDAD', bold: true, font, size: 16, color: 'FFFFFF' })] })]
+            }),
+            new TableCell({
+                width: { size: 22, type: WidthType.PERCENTAGE },
+                borders: cellBorderSolid,
+                shading: { fill: '00A859' },
+                margins: { top: 35, bottom: 35, left: 60, right: 60 },
+                children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: 'TARIFA (C$)', bold: true, font, size: 16, color: 'FFFFFF' })] })]
+            })
+        ]
+    }) : new TableRow({
         tableHeader: true,
         cantSplit: true,
         children: [
@@ -9305,65 +9471,136 @@ async function buildDocxFromContractData(data) {
 
     const tableRows = [tableHeaderRow];
 
-    tarifas.forEach((t, idx) => {
-        const bg = idx % 2 === 0 ? 'F8FAFC' : 'FFFFFF';
-        const priceStr = 'C$ ' + Number(t.tarifa || 0).toLocaleString('es-NI', { minimumFractionDigits: 2 });
-        tableRows.push(new TableRow({
-            cantSplit: true,
-            children: [
-                new TableCell({
-                    width: { size: 18, type: WidthType.PERCENTAGE },
-                    borders: cellBorderSolid,
-                    shading: { fill: bg },
-                    margins: { top: 25, bottom: 25, left: 60, right: 60 },
-                    children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(t.rms || '-'), font, size: 15 })] })]
-                }),
-                new TableCell({
-                    width: { size: 58, type: WidthType.PERCENTAGE },
-                    borders: cellBorderSolid,
-                    shading: { fill: bg },
-                    margins: { top: 25, bottom: 25, left: 60, right: 60 },
-                    children: [new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(t.descripcion || ''), font, size: 15 })] })]
-                }),
-                new TableCell({
-                    width: { size: 24, type: WidthType.PERCENTAGE },
-                    borders: cellBorderSolid,
-                    shading: { fill: bg },
-                    margins: { top: 25, bottom: 25, left: 60, right: 60 },
-                    children: [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: priceStr, bold: true, font, size: 15 })] })]
-                })
-            ]
-        }));
+    const annexTarifasList = isMachote
+        ? tarifas.filter(t => !isFuelActivityDesc(t.descripcion))
+        : tarifas;
+
+    annexTarifasList.forEach((t, idx) => {
+        const bg = idx % 2 === 0 ? 'FFFFFF' : 'F8FAFC';
+        const priceStr = isMachote
+            ? formatCordobaUS(t.tarifa)
+            : 'C$ ' + Number(t.tarifa || 0).toLocaleString('es-NI', { minimumFractionDigits: 2 });
+        if (isMachote) {
+            tableRows.push(new TableRow({
+                cantSplit: true,
+                children: [
+                    new TableCell({
+                        width: { size: 10, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: bg },
+                        margins: { top: 28, bottom: 28, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(idx + 1), font, size: 15, color: '475569' })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 68, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: bg },
+                        margins: { top: 28, bottom: 28, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(t.descripcion || ''), font, size: 15 })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 22, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: bg },
+                        margins: { top: 28, bottom: 28, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: priceStr, bold: true, font, size: 15, color: '065F46' })] })]
+                    })
+                ]
+            }));
+        } else {
+            tableRows.push(new TableRow({
+                cantSplit: true,
+                children: [
+                    new TableCell({
+                        width: { size: 18, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: bg },
+                        margins: { top: 25, bottom: 25, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(t.rms || '-'), font, size: 15 })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 58, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: bg },
+                        margins: { top: 25, bottom: 25, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(t.descripcion || ''), font, size: 15 })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 24, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: bg },
+                        margins: { top: 25, bottom: 25, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: priceStr, bold: true, font, size: 15 })] })]
+                    })
+                ]
+            }));
+        }
     });
 
-    // Fila de Combustible
-    const fuelPriceStr = 'C$ ' + combustible.toLocaleString('es-NI', { minimumFractionDigits: 2 });
-    const fuelLabelDocx = isPoligono
-        ? 'TARIFA DE COMBUSTIBLE POR KM FUERA DE LA GEOCERCA CONTRACTUAL (' + (data.base_operativa || 'OCCIDENTE').toUpperCase() + ' - ANEXO III DE GEOCERCAS)'
-        : (isForaneo 
-            ? 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE ' + (data.base_operativa || 'LA CIUDAD').toUpperCase() + ' (' + (data.geocerca_km || 14) + ' KM)'
-            : 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD (14 KM MANAGUA)');
+    // Fila de Combustible (solo una vez y > 0 en machote)
+    const shouldAddFuelRow = isMachote ? (combustible > 0) : true;
+    if (shouldAddFuelRow) {
+        const fuelPriceStr = isMachote
+            ? formatCordobaUS(combustible)
+            : 'C$ ' + combustible.toLocaleString('es-NI', { minimumFractionDigits: 2 });
+        const fuelLabelDocx = isMachote
+            ? (isForaneo ? 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO URBANO' : 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD (14 KM)')
+            : (isPoligono
+                ? 'TARIFA DE COMBUSTIBLE POR KM FUERA DE LA GEOCERCA CONTRACTUAL (' + (data.base_operativa || 'OCCIDENTE').toUpperCase() + ' - ANEXO III DE GEOCERCAS)'
+                : (isForaneo
+                    ? 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE ' + (data.base_operativa || 'LA CIUDAD').toUpperCase() + ' (' + (data.geocerca_km || 14) + ' KM)'
+                    : 'TARIFA DE COMBUSTIBLE POR KM FUERA DEL RADIO DE LA CIUDAD (14 KM MANAGUA)'));
 
-    tableRows.push(new TableRow({
-        cantSplit: true,
-        children: [
-            new TableCell({
-                width: { size: 76, type: WidthType.PERCENTAGE },
-                columnSpan: 2,
-                borders: cellBorderSolid,
-                shading: { fill: 'F1F5F9' },
-                margins: { top: 25, bottom: 25, left: 60, right: 60 },
-                children: [new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: fuelLabelDocx, bold: true, font, size: 15 })] })]
-            }),
-            new TableCell({
-                width: { size: 24, type: WidthType.PERCENTAGE },
-                borders: cellBorderSolid,
-                shading: { fill: 'F1F5F9' },
-                margins: { top: 25, bottom: 25, left: 60, right: 60 },
-                children: [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: fuelPriceStr, bold: true, font, size: 15, color: '00A859' })] })]
-            })
-        ]
-    }));
+        if (isMachote) {
+            tableRows.push(new TableRow({
+                cantSplit: true,
+                children: [
+                    new TableCell({
+                        width: { size: 10, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: 'F0FDF4' },
+                        margins: { top: 28, bottom: 28, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: String(annexTarifasList.length + 1), bold: true, font, size: 15, color: '064E3B' })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 68, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: 'F0FDF4' },
+                        margins: { top: 28, bottom: 28, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: fuelLabelDocx, bold: true, font, size: 15, color: '064E3B' })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 22, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: 'F0FDF4' },
+                        margins: { top: 28, bottom: 28, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.CENTER, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: fuelPriceStr, bold: true, font, size: 15, color: '065F46' })] })]
+                    })
+                ]
+            }));
+        } else {
+            tableRows.push(new TableRow({
+                cantSplit: true,
+                children: [
+                    new TableCell({
+                        width: { size: 76, type: WidthType.PERCENTAGE },
+                        columnSpan: 2,
+                        borders: cellBorderSolid,
+                        shading: { fill: 'F1F5F9' },
+                        margins: { top: 25, bottom: 25, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.LEFT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: fuelLabelDocx, bold: true, font, size: 15 })] })]
+                    }),
+                    new TableCell({
+                        width: { size: 24, type: WidthType.PERCENTAGE },
+                        borders: cellBorderSolid,
+                        shading: { fill: 'F1F5F9' },
+                        margins: { top: 25, bottom: 25, left: 60, right: 60 },
+                        children: [new Paragraph({ alignment: AlignmentType.RIGHT, spacing: { before: 10, after: 10, line: 220 }, children: [new TextRun({ text: fuelPriceStr, bold: true, font, size: 15, color: '00A859' })] })]
+                    })
+                ]
+            }));
+        }
+    }
 
     const annexTable = new Table({
         width: { size: 100, type: WidthType.PERCENTAGE },
